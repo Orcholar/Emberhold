@@ -1,13 +1,11 @@
 """Playing with a gamepad: aiming, building, prompts, rumble. The mouse must notice nothing of it."""
 
 import math
-import sys
-import types
 
 import pytest
 
 from emberhold.aim import FAR, aim_at, shift
-from emberhold.game import GROUND, Emberhold
+from emberhold.game import GROUND
 from emberhold.menus import both
 from emberhold.sim import KINDS, REACH, Cmd, Sim
 
@@ -211,8 +209,8 @@ def test_the_crosshair_moves_as_smoothly_as_the_player(play, monkeypatch):
     app.input.key_down("pad_l_right")
     app.input.sticks["right"] = (1.0, 0.0)
     app.headless(g, 2, draw=False)
-    p, real, at = g.sim.player, g.hud.draw, []
-    monkeypatch.setattr(g.hud, "draw", lambda name, x, y, **k: at.append(x) if name == "cursor" else real(name, x, y, **k))
+    p, real, at = g.sim.player, g.top.draw, []
+    monkeypatch.setattr(g.top, "draw", lambda name, x, y, **k: at.append(x) if name == "cursor" else real(name, x, y, **k))
     for alpha in (0.0, 0.25, 0.5, 1.0):
         g.draw(app.canvas, alpha)
         drawn = p.px + (p.x - p.px) * alpha
@@ -236,21 +234,11 @@ def test_the_pointer_hides_while_the_pad_is_in_use(play, monkeypatch):
     seen = []
     app.input.device = "keys"
     app.headless(g, 1, draw=False)
-    monkeypatch.setattr(g, "show_pointer", seen.append)
+    monkeypatch.setattr(app, "pointer", seen.append)
     tap("pad_x", "pad_x")
     app.input.mouse, app.input.device = (5, 5), "keys"        # as a moving mouse does
     app.headless(g, 2, draw=False)
     assert seen == [False, True]
-
-
-def test_the_pointer_of_every_window_is_switched(monkeypatch):
-    class Window:
-        def set_mouse_visible(self, on):
-            self.on = on
-    w = Window()
-    monkeypatch.setitem(sys.modules, "pyglet", types.SimpleNamespace(app=types.SimpleNamespace(windows=[w])))
-    Emberhold.show_pointer(False)
-    assert w.on is False
 
 
 def test_rumble_for_what_happens_to_the_player_if_wanted(play, monkeypatch):
@@ -289,10 +277,10 @@ def test_the_mouse_plays_as_before(play, monkeypatch):
     inp.key_down("space")
     c = g.command(inp)
     assert c.shoot and c.jump and c.aim == (300.0 + g.cam, 122.0) and c.build is None
-    x, real, at = g.sim.player.x, g.hud.draw, []
+    x, real, at = g.sim.player.x, g.top.draw, []
     app.headless(g, 180, draw=False)
     assert g.cam == pytest.approx(g.sim.player.x - 240 + 0.22 * 60, abs=0.5) and g.sim.player.x == x    # it looks ahead
-    monkeypatch.setattr(g.hud, "draw", lambda name, *a, **k: at.append(a) if name == "cursor" else real(name, *a, **k))
+    monkeypatch.setattr(g.top, "draw", lambda name, *a, **k: at.append(a) if name == "cursor" else real(name, *a, **k))
     app.headless(g, 0)
     assert at == [(300.0, 100.0)]
     for wheel, plan in ((-1, "wall"), (-1, "tower"), (1, "wall"), (1, "brazier")):

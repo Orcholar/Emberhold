@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import math
 import random
-import sys
 
 import numpy as np
 from kor.app import Game
-from kor.font import add_font, text, width
+from kor.font import TextLayer, add_font, text, width
 from kor.particles import Particles
 from kor.sound import SR, RemoteComposer
 from kor.sprites import Sheet, SpriteBatch
@@ -53,7 +52,8 @@ class Emberhold(Game):
         self.sheet.build(dev)
         self.world = SpriteBatch(self.sheet)
         self.glow = SpriteBatch(self.sheet, capacity=512, lit=0.0)
-        self.hud = SpriteBatch(self.sheet, lit=0.0)
+        self.hud = TextLayer(self.sheet, lit=0.0)             # sent anew only when something in it changed
+        self.top = SpriteBatch(self.sheet, capacity=64, lit=0.0)     # the crosshair moves all the time: not in the HUD
         self.dust = Particles(2048)
         self.sparks = Particles(1024, glow=True, seed=1)
         self.backdrop, self.fire = Backdrop(dev), Flames(dev)
@@ -208,7 +208,7 @@ class Emberhold(Game):
             self.animate(dt)
         if self.pointer != (inp.device != "pad"):
             self.pointer = not self.pointer
-            self.show_pointer(self.pointer)
+            self.app.pointer(self.pointer)
 
     def step_menu(self, menu, inp, dt):
         child, at, last = menu.child, menu.at, len(menu.items) - 1
@@ -227,14 +227,6 @@ class Emberhold(Game):
             if at == last:
                 self.app.quit()
             menu.at = last
-
-    @staticmethod
-    def show_pointer(on):
-        """The system's arrow over the window; a pad has no use for it. (kor has no call for this yet.)"""
-        if "pyglet" in sys.modules:
-            import pyglet
-            for w in pyglet.app.windows:
-                w.set_mouse_visible(on)
 
     def aim(self):
         """Where the bow points, in the world."""
@@ -420,9 +412,11 @@ class Emberhold(Game):
         g.flush(cv)
         h = self.hud
         h.begin()
+        self.top.begin()
         {"title": self.draw_title, "play": self.draw_hud, "pause": self.draw_pause, "won": self.draw_end,
          "lost": self.draw_end}[self.state](h, cam)
         h.flush(cv)
+        self.top.flush(cv)
 
     def visible(self, items):
         a, b = self.seen
@@ -592,10 +586,10 @@ class Emberhold(Game):
         if self.banner[1] > 0:
             text(h, self.banner[0], W / 2, 62, self.banner[2], align=0.5, scale=3, alpha=min(1.0, self.banner[1]))
         if not pad:
-            h.draw("cursor", *inp.mouse)
+            self.top.draw("cursor", *inp.mouse)
         elif self.point and self.plan is None and p.dead <= 0 and (any(inp.stick("right")) or p.drawn < 1):
             x, y = (lerp(a, b, self.alpha) for a, b in zip(self.point0, self.point))   # it moves as smoothly as the player
-            h.draw("cursor", x - cam, GROUND - y)
+            self.top.draw("cursor", x - cam, GROUND - y)
 
     def draw_menu(self, h, menu, y, back):
         """Submenus take the whole screen. back: what Esc does at the top."""

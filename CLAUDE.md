@@ -13,7 +13,7 @@ nights. First playable written 2026-12-31. "Emberhold" is a working title. READM
 ## Environment
 
 - uv only. `uv run emberhold`; Python 3.14; Windows 11, RTX 3060 Ti, 360 Hz screen.
-- kor is pinned to a GitHub commit in `pyproject.toml` (0.3.0, b0a17df), so the game installs anywhere. Edits in the local
+- kor is pinned to a GitHub commit in `pyproject.toml` (0.4.0, aecc515), so the game installs anywhere. Edits in the local
   checkout (`C:\Users\fevzi\Projects\kor`) don't apply by themselves: try them with
   `uv run --with-editable C:\Users\fevzi\Projects\kor emberhold`, then push kor, change `rev` and run `uv sync`.
 - **kor's checkout holds uncommitted work that isn't part of this game** (`midi.py`, key-release in `window.py`, arrows
@@ -39,7 +39,8 @@ nights. First playable written 2026-12-31. "Emberhold" is a working title. READM
 - Without `store=` the game keeps everything in `saves.Memory`: tests and tools never see the player's files (`conftest.py`
   fences the real folder as well). Only `__main__.py` passes a real `Store`.
 - Music volume 0 is mute: M switches between 0 and the volume before.
-- Frame order: backdrop → lit sprites → dust → `canvas.light()` → flames → sparks → glow sprites → HUD.
+- Frame order: backdrop → lit sprites → dust → `canvas.light()` → flames → sparks → glow sprites → HUD (`TextLayer`) → crosshair
+  (`top`, by itself: it moves all the time, and the HUD is only sent again when something in it changed).
 - `art.py` draws every sprite in code; `tools/sheet.py` shows them. Sprite names are `plan/level/damage`,
   `kind/walk`, `kind/hit`; `test_sprite_names_all_exist` catches missing ones.
 - Music: two decks, each composed in its own process (`calm`, `war`), crossfaded at nightfall and dawn.
@@ -47,7 +48,7 @@ nights. First playable written 2026-12-31. "Emberhold" is a working title. READM
 
 ## Verified 2026-12-31
 
-- 162 game tests pass, in about 12 s. The suites and test files are independent: run them in parallel.
+- 161 game tests pass, in about 12 s. The suites and test files are independent: run them in parallel.
 - After the review fixes (knockback through walls, the dead striking, jitter on the end screens): 24 bot games per skill,
   mean last night 9.9 / 9.5 / 6.8 at skill 1 / 0.4 / 0, about as before the fixes (9.8 / 9.4 / 6.6).
 - Real window, bot at 3x speed through a night: ~353 fps, frame p50 2.8 / p99 5.1 ms, 0 audio underruns, both music
@@ -56,6 +57,8 @@ nights. First playable written 2026-12-31. "Emberhold" is a working title. READM
   input: 360 fps, p50 2.8 / p99 2.9 ms (F11 to fullscreen and back works). Packing a run takes
   well under 1 ms on the main thread, a thread writes it in ~3 ms.
   **No real gamepad was tried**: pad input was fed to kor's `Input` by hand; feel of the aim and rumble strength are guesses.
+- With kor 0.4.0 (2027-01-01): pictures of a bot game are the same pixels as with 0.3.0, but for one spark a pixel aside (a rounding
+  kor fixed). Real window, silent, bot at 3x through a night: 360 fps, p50 2.8 / p99 3.0 ms, 0 audio underruns.
 - Keyboard and mouse gave the same commands and worlds, tick for tick, as the version before pads (random input, 12 runs of
   up to 150 s). Pushing the pad's stick within 5 degrees of an enemy hits about as often as the mouse on its middle.
 - Balance is tuned with the bot only: gathering, building and shooting falls on nights 9–10; never shooting on 3–8. The bot
@@ -65,7 +68,9 @@ nights. First playable written 2026-12-31. "Emberhold" is a working title. READM
 
 - Play-test by hand: difficulty, pace of the 60 s day, feel of the bow and jump. Whether ten nights can be won is unproven.
 - Try a real pad (see above); `NEAR`, `FAR`, `HELP` in `aim.py` and `RUMBLE` in `game.py` are the values to tune.
-- kor has no call to hide the mouse pointer; `Emberhold.show_pointer` reaches for pyglet's window until it has one.
+- **The look of kor's river scene isn't in the game yet** (kor 0.4.0: `Stage`, `examples/river.py`; the user wants the mood of the
+  Kingdom series and will draw the art, probably in Aseprite). It means moving `game.py`'s drawing, `art.py`, `backdrop.py` and
+  `fire.py` from `Canvas` to `Stage`; `sim.py` stays as it is.
 - claude fm's `.venv` still points at kor's old folder (`C:\Users\fevzi\kor`) and can't import it; `uv sync` there should
   fix it (not done). With the right path it ran fine on kor 0.2.0.
 - Delta sync failed for the session that wrote this ("returned a different thread"): it began before the repo had a commit.
