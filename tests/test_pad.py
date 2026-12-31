@@ -2,6 +2,7 @@
 
 import math
 
+import numpy as np
 import pytest
 
 from emberhold.aim import FAR, aim_at, shift
@@ -223,9 +224,9 @@ def test_why_it_cannot_stand_there_is_readable_beside_the_fire(play):
     tap("pad_rb")
     app.headless(g, 60, draw=False)                           # the player looks at the hearth from 26 pixels away
     assert g.sim.why_not("wall", g.site()) == "too close to the hearth"
-    img = app.headless(g, 0).color.numpy()
+    img = np.asarray(app.headless(g, 0).image()) / 255
     x = int(g.sim.snap(g.site()) - g.cam)
-    row = img[GROUND + 2, x - 50:x + 50]                      # above the letters, inside the strip
+    row = img[GROUND + 5, x - 50:x + 50]                      # above the letters, inside the strip
     assert row.max() < 0.35
 
 
@@ -276,7 +277,7 @@ def test_the_mouse_plays_as_before(play, monkeypatch):
     inp.key_down("mouse_left")
     inp.key_down("space")
     c = g.command(inp)
-    assert c.shoot and c.jump and c.aim == (300.0 + g.cam, 122.0) and c.build is None
+    assert c.shoot and c.jump and c.aim == (300.0 + g.cam, GROUND - 100.0) and c.build is None
     x, real, at = g.sim.player.x, g.top.draw, []
     app.headless(g, 180, draw=False)
     assert g.cam == pytest.approx(g.sim.player.x - 240 + 0.22 * 60, abs=0.5) and g.sim.player.x == x    # it looks ahead

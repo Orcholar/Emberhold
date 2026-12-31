@@ -2,7 +2,7 @@
 `python tools/playtest.py [seconds]`; time runs 3x so that a night fits."""
 import sys
 
-from kor.app import App
+from emberhold.game import make_app
 
 from shots import Played
 
@@ -21,7 +21,7 @@ class Fast(Played):
 
 
 if __name__ == "__main__":
-    app, game = App("Emberhold playtest"), Fast(2, music=True, state="play")
+    app, game = make_app("Emberhold playtest"), Fast(2, music=True, state="play")
     out = app.run(game, seconds=float(sys.argv[1]) if len(sys.argv) > 1 else 45)
     print({k: round(v, 2) for k, v in out.items()})
     print("phases:", game.log, "| at the end:", game.last)

@@ -1,17 +1,12 @@
-"""Saves every sprite, enlarged, to shots/sheet.png."""
+"""Every picture in emberhold/art, as it is there now, on one image: shots/sheet.png. `uv run python tools/sheet.py`"""
 from pathlib import Path
 
-import numpy as np
-from PIL import Image
+from river_art import contact_sheet, save_png
 
-from emberhold.art import fill
-from kor.sprites import Sheet
+from emberhold.game import ART
+from kor.assets import Assets
 
-s = Sheet()
-fill(s)
-a = s.pack(400)
-bg = np.full((*a.shape[:2], 3), (92, 110, 130), np.uint8)
-k = a[..., 3:] / 255
+pictures = {name: (rgba, origin, more) for _, p in sorted(Assets(ART).pictures.items()) for name, rgba, origin, more in p.sprites}
 Path("shots").mkdir(exist_ok=True)
-Image.fromarray((bg * (1 - k) + a[..., :3] * k).astype(np.uint8)).resize((a.shape[1] * 3, a.shape[0] * 3), 0).save("shots/sheet.png")
-print(a.shape, len(s.regions))
+save_png("shots/sheet.png", contact_sheet(pictures, width=640, zoom=3))
+print(len(pictures), "pictures in shots/sheet.png")

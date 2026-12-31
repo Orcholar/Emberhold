@@ -3,11 +3,10 @@
 import random
 
 import pytest
-from kor.app import App
 from kor.store import Store
 
 from emberhold import menus
-from emberhold.game import SETTINGS, Emberhold
+from emberhold.game import SETTINGS, Emberhold, make_app
 from emberhold.saves import Memory
 from emberhold.sim import Sim
 
@@ -194,7 +193,7 @@ def test_leaving_the_menu_with_a_button_that_shoots(fresh, tap):
 # ── settings ──
 def test_settings_are_remembered(tmp_path):
     def start():
-        app, g = App(dev="cpu"), Emberhold(1, music=False, store=Store("Emberhold", tmp_path))
+        app, g = make_app(dev="cpu"), Emberhold(1, music=False, store=Store("Emberhold", tmp_path))
         app.headless(g, 1)
 
         def press(*keys):
@@ -230,7 +229,7 @@ def test_settings_are_remembered(tmp_path):
 @pytest.mark.parametrize("junk", [{"music": 7.0, "effects": -1, "keys": {"jump": [3], "fire": "x", "menu": [], "nope": ["a"]}},
                                   {"music": "loud", "shake": 1, "keys": ["a"]}, [1], "x"])
 def test_a_damaged_settings_file_does_no_harm(junk):
-    app, store = App(dev="cpu"), Memory()
+    app, store = make_app(dev="cpu"), Memory()
     store.save("settings", junk)
     g = Emberhold(1, music=False, store=store)
     app.headless(g, 1)
@@ -289,7 +288,8 @@ def test_music_at_zero_rests_and_comes_back_with_the_right_deck(fresh, tap, monk
 def test_screen_shake_can_be_switched_off(fresh, monkeypatch):
     app, g = fresh
     seen = []
-    monkeypatch.setattr(g.world, "begin", lambda cam: seen.append(cam))
+    real = g.scene.back
+    monkeypatch.setattr(g.scene, "back", lambda cam, cy, t: (seen.append(cam), real(cam, cy, t)))
     g.state = "play"
     for on in (True, False):
         g.settings.shake = on

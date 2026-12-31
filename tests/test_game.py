@@ -1,6 +1,9 @@
 """The game on screen, headless on the CPU device: input goes in, pixels and states come out."""
 
+import numpy as np
 import pytest
+
+from emberhold.sim import DAY
 
 
 def test_start_walk_pause_and_resume(fresh, tap):
@@ -39,8 +42,8 @@ def test_every_state_draws(fresh):
     app, g = fresh
     for st in ("title", "play", "pause", "won", "lost"):
         g.state = st
-        img = app.headless(g, 0).color.numpy()
-        assert img.max() > 0.5 and img.min() < 0.2, st
+        img = np.asarray(app.headless(g, 0).image())
+        assert img.max() > 150 and img.min() < 50, st
 
 
 def test_losing_then_enter_starts_over(fresh, tap):
@@ -71,7 +74,7 @@ def test_sprite_names_all_exist(fresh):
             for f in (0.1, 0.5, 1.0):
                 s.buildings.append(Building(-200 + 12 * i, hp=100 * f, max_hp=100, plan=p, level=lv))
     app.headless(g, 0)
-    assert g.world.dropped == 0
+    assert g.world.dropped == g.built.dropped == 0
 
 
 def test_dawn_is_announced_after_winning_too(fresh):
@@ -105,15 +108,85 @@ def test_the_world_stands_still_once_the_game_is_lost(fresh, monkeypatch):
         assert frames[0] and (frames[0] == frames[1]) == still, state
 
 
-def test_no_dashes_float_above_a_flame():
-    """Past 1.25 times its height k_flame's formula turns over and fills the row; near the tip only the middle burns."""
-    import numpy as np
-    from emberhold.fire import Flames
-    from kor.canvas import Canvas
-    cv = Canvas(64, 80, dev="cpu")
-    fire = Flames(cv.dev)
-    for h in np.arange(13, 48, 0.35):
-        cv.clear()
-        fire.draw(cv, 32, 70, 0.6 * h, h, 1.0)
-        above = cv.color.numpy()[:int(70 - 1.17 * h)].sum(2) > 0
-        assert above.sum(1).max() <= 3, h
+def test_drawing_changes_nothing_in_the_world(fresh):
+    """The scene, its animals and its weather have their own random numbers."""
+    from emberhold.saves import pack
+    app, g = fresh
+    runs = []
+    for draw in (True, False):
+        g.reset()
+        g.state = "play"
+        g.sim.t = DAY - 1                                     # nightfall comes in between
+        for _ in range(4):
+            app.headless(g, 30, draw=draw)
+        runs.append(pack(g.sim))
+    assert runs[0] == runs[1]
+
+
+def test_a_felled_tree_falls_away_from_the_player(fresh):
+    app, g = fresh
+    g.state = "play"
+    n = next(n for n in g.sim.nodes if n.kind == "tree" and n.x > 0)
+    p = g.sim.player
+    p.x = p.px = n.x - 8
+    app.input.key_down("e")
+    ticks = 0
+    while n.left and ticks < 600:
+        app.headless(g, 1, draw=False)
+        ticks += 1
+    app.input.key_up("e")
+    (x, picture, side, age), = g.falling
+    assert (x, side) == (n.x, 1) and picture == g.tree(n)
+    app.headless(g, 1)
+    app.headless(g, 150, draw=False)
+    assert not g.falling
+
+
+def test_the_storm_comes_with_the_warlord(fresh):
+    app, g = fresh
+    g.state = "play"
+    for night, storm in ((4, False), (5, True)):
+        g.reset()
+        g.sim.phase, g.sim.night, g.sim.queue = "night", night, [(1e9, "raider", 1)]
+        app.headless(g, 60, draw=False)
+        assert (g.scene.storm > 0) == storm, night
+
+
+def test_the_clock_never_jumps_and_nights_are_dark(fresh):
+    from emberhold.scene import hour_of, mood
+    app, g = fresh
+    s = g.sim
+    last = None
+    for phase, ts in (("day", range(0, int(DAY) + 1)), ("night", range(0, 200))):
+        s.phase = phase
+        for s.t in ts:
+            h = hour_of(s)
+            assert last is None or 0 <= h - last < 0.6, (phase, s.t)
+            last = h
+    assert 24 < last < 28.8                                   # a night waits for its dawn, however long it lasts
+    lights = [sum(mood(h)[1].light) for h in (12, 18.6, 23)]
+    assert lights == sorted(lights, reverse=True)
+
+
+def test_a_picture_saved_while_the_game_runs_shows(tmp_path, monkeypatch):
+    import shutil
+
+    from kor.aseprite import read
+
+    from emberhold import game
+    art = tmp_path / "art"
+    shutil.copytree(game.ART, art)
+    monkeypatch.setattr(game, "ART", art)
+    app, g = game.make_app(dev="cpu"), game.Emberhold(1, music=False, state="play", watch=True)
+    app.headless(g, 2)
+    old, frames = g.stage.image(), len(g.art.clips["hero/run"].frames)
+    shutil.copy(art / "warlord.aseprite", art / "hearth.aseprite")
+    (art / "arrow.aseprite").write_bytes(b"half a file")
+    g.cam = g.cam0 = -240
+    for _ in range(3):
+        g.art.poll(now=True)
+    app.headless(g, 1)
+    assert any("arrow" in str(k) for k in g.art.errors)       # told on screen, and the old picture stays
+    assert len(g.art.clips["hero/run"].frames) == frames
+    assert np.abs(np.asarray(g.stage.image(), np.int16) - np.asarray(old, np.int16)).max() > 40
+    assert read(art / "hearth.aseprite")

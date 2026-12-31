@@ -11,12 +11,13 @@ from pathlib import Path
 
 import numpy as np
 from imageio_ffmpeg import get_ffmpeg_exe
-from kor.app import App
 from kor.sound import SR
+
+from emberhold.game import make_app
 
 from shots import Played
 
-OUT, SEED, FPS, SCALE = Path("shots"), 4, 60, 4
+OUT, SEED, FPS, SIZE = Path("shots"), 4, 60, (1920, 1080)
 CLIPS = [(0.0, 5.3), (17.0, 22.0), (55.5, 63.5), (81.0, 90.0),    # seconds of play: building, gathering, nightfall, dawn
          (312.0, 315.5), (481.0, 484.5), (518.5, 530.0),          # an upgrade; the warlord comes, fights and falls
          (746.0, 753.5), (995.0, 1003.0), (1154.0, None)]         # walls fall; the ninth night; the last one, to its end
@@ -30,8 +31,8 @@ class Recorder:
     def frame(self, dim=1.0):
         app = self.app
         app.headless(self.game, 1)
-        img = np.clip(app.canvas.color.numpy() * dim, 0, 1)
-        self.video.stdin.write((img * 255 + 0.5).astype(np.uint8).tobytes())
+        img = np.asarray(app.canvas.image(*SIZE).convert("RGB")) * dim
+        self.video.stdin.write(img.astype(np.uint8).tobytes())
         for d in app.mixer.decks.values():                    # the composers must stay ahead: wait for them
             while d.engine.queued < SR:
                 time.sleep(0.01)
@@ -53,15 +54,15 @@ class Recorder:
 def main():
     OUT.mkdir(exist_ok=True)
     random.seed(1)
-    app, game = App(canvas=(480, 270)), Played(SEED)
+    app, game = make_app(), Played(SEED)
     app.headless(game, 1, draw=False)                         # loads, and starts the composers
-    mixer, cv = app.mixer, app.canvas
+    mixer = app.mixer
     for d in mixer.decks.values():
         d.engine.position = lambda e=d.engine: e.played       # flames follow the beat: by samples, not the wall clock
     silent, final = OUT / "video.tmp.mp4", OUT / "emberhold.mp4"
     ff = [get_ffmpeg_exe(), "-y", "-loglevel", "error"]
-    video = subprocess.Popen([*ff, "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{cv.W}x{cv.H}", "-r", str(FPS), "-i", "-",
-                              "-vf", f"scale=iw*{SCALE}:ih*{SCALE}:flags=neighbor,format=yuv420p", "-c:v", "libx264",
+    video = subprocess.Popen([*ff, "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{SIZE[0]}x{SIZE[1]}", "-r", str(FPS), "-i", "-",
+                              "-vf", "format=yuv420p", "-c:v", "libx264",
                               "-preset", "medium", "-crf", "23", str(silent)], stdin=subprocess.PIPE)
     rec = Recorder(app, game, video)
     try:

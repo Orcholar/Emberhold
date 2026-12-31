@@ -4,26 +4,29 @@ from __future__ import annotations
 
 import math
 import random
+from pathlib import Path
 
-import numpy as np
-from kor.app import Game
-from kor.font import TextLayer, add_font, text, width
+from kor.actors import ActorBatch
+from kor.app import App, Game
+from kor.assets import Assets
+from kor.font import add_font, text, width
 from kor.particles import Particles
 from kor.sound import SR, RemoteComposer
 from kor.sprites import Sheet, SpriteBatch
+from kor.stage import Stage
 from kor.store import Settings
 
-from . import art, menus, sounds
+from . import menus, sounds
 from .aim import aim_at, shift
-from .backdrop import Backdrop, mix3
-from .fire import Flames
 from .menus import both, busy, label
 from .saves import Memory, Saves
+from .scene import GROUND, H, W, Scene, hour_of
 from .sim import DAY, KINDS, MAX_LEVEL, ORDER, PLANS, Cmd, Sim, upgrade_cost
 
-GROUND = 222
+ART = Path(__file__).with_name("art")
+STRIDE = {"hero": 46, "raider": 18, "runner": 32, "brute": 23, "warlord": 34}      # pixels a round of the legs takes: no foot slides
+EVENING = 20.3                                                # the hour on the title
 WHITE, DIM, GOLD, RED = (0.96, 0.94, 0.88), (0.8, 0.79, 0.84), (1.0, 0.78, 0.38), (0.95, 0.4, 0.36)
-AMBIENT = [np.array(c) for c in ((1.0, 1.0, 1.0), (0.86, 0.62, 0.58), (0.4, 0.44, 0.68))]
 SETTINGS = dict(music=0.6, effects=0.8, unmuted=0.6, shake=True, rumble=True, fullscreen=False, keys={})
 RUMBLE = {"shoot": (0.0, 0.3, 0.06), "ouch": (0.5, 0.3, 0.15), "hearth": (0.7, 0.2, 0.25), "fall": (1.0, 0.6, 0.5)}
 
@@ -32,31 +35,38 @@ def lerp(a, b, k):
     return a + (b - a) * k
 
 
+def make_app(title="Emberhold", **options):
+    dev = options.pop("dev", None)
+    return App(title, canvas=Stage(W, H, dev), dev=dev, **options)
+
+
 class Emberhold(Game):
-    def __init__(self, seed=None, music=True, state="title", store=None, fullscreen=False):
-        """store: a kor Store for the settings and the saved run; without one, nothing is kept."""
+    def __init__(self, seed=None, music=True, state="title", store=None, fullscreen=False, watch=False):
+        """store: a kor Store for the settings and the saved run; without one, nothing is kept.
+        watch: pictures saved in emberhold/art while the game runs show at once."""
         self.seed = seed if seed is not None else random.randrange(1 << 30)
         self.used = state != "title"                          # this seed's world was played: the next game takes another
         self.music, self.state = music, state
         self.store, self.full = store or Memory(), fullscreen
         self.settings = self.saved = None
+        self.watch = watch
 
     def load(self, app):
         menus.bind(app.input)
         self.load_settings(app)
         self.saves = Saves(self.store)
-        dev = app.canvas.dev
-        self.sheet = Sheet()
-        art.fill(self.sheet)
+        self.stage, self.art, self.sheet = app.canvas, Assets(ART), Sheet()
         add_font(self.sheet)
-        self.sheet.build(dev)
-        self.world = SpriteBatch(self.sheet)
-        self.glow = SpriteBatch(self.sheet, capacity=512, lit=0.0)
-        self.hud = TextLayer(self.sheet, lit=0.0)             # sent anew only when something in it changed
-        self.top = SpriteBatch(self.sheet, capacity=64, lit=0.0)     # the crosshair moves all the time: not in the HUD
+        self.art.fill(self.sheet).build(app.canvas.dev)
+        clips = self.art.clips
+        self.art.on_reload(self.reloaded)
+        self.built = ActorBatch(self.sheet, 512, clips)       # behind the flames: trees to fell, buildings
+        self.world = ActorBatch(self.sheet, 1024, clips)      # before them: people, enemies, what flies
+        self.hud = SpriteBatch(self.sheet)
+        self.top = SpriteBatch(self.sheet, capacity=64)       # the crosshair
         self.dust = Particles(2048)
-        self.sparks = Particles(1024, glow=True, seed=1)
-        self.backdrop, self.fire = Backdrop(dev), Flames(dev)
+        self.sparks = Particles(1024, glow=True, seed=1, power=3.0)
+        self.scene = Scene(app.canvas, self.sheet, clips)
         self.sounds = sounds.make()
         if self.music:                                        # each composes in its own process, ahead of time
             app.mixer.add_deck("calm", RemoteComposer(self.seed))
@@ -82,6 +92,17 @@ class Emberhold(Game):
         self.banner = ("", 0.0, WHITE)
         self.mine = False                                     # the saved run is this one
         self.point0 = self.point = None                       # where the pad aims, at the last two ticks
+        self.falling = []                                     # felled trees on their way down: [x, picture, side, age]
+        self.scene.clear([n.x for n in sim.nodes if n.kind == "rock"])
+        self.scene.cut(self.hour())
+
+    def hour(self):
+        return EVENING if self.state == "title" else hour_of(self.sim)
+
+    def reloaded(self, names):
+        for a in (self.built, self.world):
+            a.set_clips(self.art.clips)
+        self.scene.reloaded()
 
     # ── settings ──
     def load_settings(self, app):
@@ -285,6 +306,14 @@ class Emberhold(Game):
         now = self.aim() if self.state == "play" and inp.device == "pad" else None
         self.point0, self.point = self.point or now, now
         self.shake = max(0.0, self.shake - 9 * dt)
+        s = self.sim
+        wild = 0.85 if s.phase == "night" and s.night % 5 == 0 and self.state != "title" else 0.0       # a warlord brings the storm
+        if self.watch:
+            self.art.poll()
+        self.scene.update(dt, self.hour(), wild, self.cam, () if s.player.dead > 0 or self.state == "title" else (s.player.x,))
+        for f in self.falling:
+            f[3] += dt
+        self.falling = [f for f in self.falling if f[3] < 2.2]
         self.dust.update(dt)
         self.sparks.update(dt)
         for n in self.notes:
@@ -331,6 +360,9 @@ class Emberhold(Game):
                 self.note("+2" if name == "chop" else "+1", x, h + 26, GOLD if name == "chop" else WHITE)
                 if extra[0]:
                     self.sound("crash", x, 0.5)
+                    if name == "chop":
+                        n = next((n for n in self.sim.nodes if n.x == x), None)
+                        self.falling.append([x, self.tree(n), 1 if x >= p.x else -1, 0.0])
                     self.dust.emit(26, x, y - 14, speed=(5, 50), gravity=220, floor=GROUND, life=(0.4, 1.2), spread=(9, 18),
                                    color=(0.2, 0.34, 0.3) if name == "chop" else col)
             elif name in ("build", "repair", "upgrade", "bash"):
@@ -379,7 +411,6 @@ class Emberhold(Game):
 
     # ── a frame ──
     def draw(self, cv, alpha):
-        s = self.sim
         if self.state == "pause":
             alpha = 1.0
         self.alpha = alpha
@@ -389,117 +420,125 @@ class Emberhold(Game):
             cam += random.uniform(-1, 1) * self.shake
             cy = random.uniform(-1, 1) * self.shake
         cam, cy = math.floor(cam), math.floor(cy)
-        dark = 0.62 if self.state == "title" else s.darkness()
-        progress = min(1.0, s.t / DAY) if s.phase == "day" else min(0.9, 0.12 + s.t / 110)
-        self.backdrop.draw(cv, cam, GROUND - cy, dark, self.t, 0.9 if self.state == "title" else progress)
-        self.seen = (cam - 40, cam + cv.W + 40)
-        w, g = self.world, self.glow
-        w.begin((cam, cy))
-        g.begin((cam, cy))
-        lights = []
-        self.draw_world(w, g, lights, alpha if self.state == "play" else 1.0)   # the world stands still: no blending
-        w.flush(cv)
-        self.dust.flush(cv, (cam, cy))
-        cv.light(mix3(dark, *AMBIENT), [(x - cam, y - cy, *rest) for x, y, *rest in lights
-                                        if -rest[0] < x - cam < cv.W + rest[0]], halo=0.16 * dark, bands=7)
-        if s.hearth.hp > 0:
-            f = s.hearth.hp / s.hearth.max_hp
-            self.fire.draw(cv, -cam, GROUND - 5 - cy, 16 + 12 * f, (14 + 26 * f) * (1 + 0.15 * self.kick), self.t)
-        for b in self.visible(s.buildings):
-            if b.plan == "brazier":
-                self.fire.draw(cv, b.x - cam, GROUND - 13 - cy, 11, 14 + 2 * self.kick, self.t, int(b.x) + 2000)
-        self.sparks.flush(cv, (cam, cy))
-        g.flush(cv)
-        h = self.hud
-        h.begin()
-        self.top.begin()
+        self.seen = (cam - 70, cam + W + 70)
+        t = self.t - (1 - alpha) / 60
+        dark = min(1.0, max(0.0, 1.5 - 2 * sum(self.scene.sky.light)))
+        self.lit, self.pale = 1 - 0.28 * dark, (1 + 0.6 * dark,) * 3    # at night, whoever moves is lighter than the light makes them
+        b, w, h = self.built, self.world, self.hud
+        for batch in (b, w, h, self.top):
+            batch.begin()
+        self.scene.back(cam, cy, t)
+        self.draw_world(b, w, h, cam, alpha if self.state == "play" else 1.0)   # the world stands still: no blending
+        cv.actors(b)
+        cv.fires(self.scene.fires)
+        cv.actors(w)
+        cv.particles(self.dust)
+        cv.particles(self.sparks)
+        self.scene.front()
         {"title": self.draw_title, "play": self.draw_hud, "pause": self.draw_pause, "won": self.draw_end,
          "lost": self.draw_end}[self.state](h, cam)
-        h.flush(cv)
-        self.top.flush(cv)
+        for i, (path, why) in enumerate(list(self.art.errors.items())[:5] if self.watch else ()):
+            text(h, f"{Path(path).name}: {why.removeprefix(path).lstrip(': ')}"[:76], 6, 40 + 10 * i, RED)
+        cv.overlay.show(h, self.top)
 
     def visible(self, items):
         a, b = self.seen
         return (i for i in items if a < i.x < b)
 
-    def draw_world(self, w, g, lights, k):
+    def pose(self, clip, k):
+        """The picture of a clip at k = 0 … 1 of its length (k may be any number: it goes round)."""
+        frames = self.art.clips[clip].frames
+        return frames[int(k % 1.0 * len(frames))]
+
+    def tree(self, n):
+        frames = self.art.clips["tree"].frames
+        return frames[(n.variant if n else 0) % len(frames)]
+
+    def flame(self, x, y, w, h, seed, light, smoke=1.0):
+        f = self.scene.fires
+        if f.n < len(f.rows):
+            f.rows[f.n] = x, y, w, h, seed, smoke, 0.0, light
+            f.n += 1
+
+    def draw_world(self, b, w, h, cam, k):
+        """b: what stands behind the flames, w: before them, h: over everything, in canvas pixels."""
         s, p = self.sim, self.sim.player
-        w.draw("tent", -58, GROUND + 1)
+        self.scene.fires.n = 0
         for n in self.visible(s.nodes):
-            name = (f"{n.kind}/{n.variant}" if n.left > 0 else "stump" if n.kind == "tree" else "rubble")
-            w.draw(name, n.x + (math.sin(n.hurt * 20) * 1.5 if n.hurt else 0), GROUND + 1, flip=n.x < 0 and n.variant == 1)
-        flick = 1 + 0.05 * math.sin(self.t * 13) + 0.04 * math.sin(self.t * 23.7) + 0.12 * self.kick
+            dx = math.sin(n.hurt * 20) * 1.5 if n.hurt else 0
+            if n.left <= 0:
+                b.draw("stump" if n.kind == "tree" else "rubble", n.x, GROUND + 2)
+            elif n.kind == "tree":
+                b.draw(self.tree(n), n.x + dx, GROUND + 2, flip=int(n.x) % 2 == 0, sway=3, far=0.03)
+            else:
+                b.draw(self.pose("rock", n.variant / 3 + 0.01), n.x + dx, GROUND + 2, flip=n.x < 0, tint=(1.9, 1.85, 1.75))
+        for x, picture, side, age in self.falling:            # slowly at first, then all at once
+            b.draw(picture, x, GROUND + 2, angle=side * min(math.pi / 2, 1.9 * age * age * age + 0.02), alpha=min(1.0, 2 * (2.2 - age)))
         life = s.hearth.hp / s.hearth.max_hp
-        w.draw("hearth", 0, GROUND + 3, flash=0.5 * s.hearth.hurt)
+        b.draw("hearth", 0, GROUND + 4, flash=0.2 * s.hearth.hurt, glow=1.0 if life > 0 else 0.0)
+        beat = 1 + 0.15 * self.kick
         if life > 0:
-            r = (90 + 90 * life) * flick
-            lights.append((0, GROUND - 18, r, 1.25, 0.72, 0.36))
-        for b in self.visible(s.buildings):
-            f = b.hp / b.max_hp
-            w.draw(f"{b.plan}/{b.level}/{0 if f > 0.66 else 1 if f > 0.33 else 2}", b.x, GROUND + 1, flip=b.face < 0,
-                   flash=0.45 * b.hurt)
-            if b.plan == "brazier":
-                lights.append((b.x, GROUND - 18, (74 + 14 * b.level) * flick, 1.0, 0.56, 0.26))
-            elif b.plan == "tower":
-                lights.append((b.x, GROUND - 40, 34, 0.55, 0.36, 0.2))
+            self.flame(0, GROUND + 1, 15 + 10 * life, (15 + 17 * life) * beat, 3, (0.45 + 0.85 * life) * (1 + 0.1 * self.kick))
+        for i in self.visible(s.buildings):
+            f = i.hp / i.max_hp
+            b.draw(self.art.clips[f"{i.plan}/level{i.level}"].frames[0 if f > 0.66 else 1 if f > 0.33 else 2], i.x, GROUND + 2,
+                   flip=i.face < 0, flash=0.2 * i.hurt, tint=(1.45, 1.4, 1.35))
+            if i.plan == "brazier":
+                self.flame(i.x, GROUND - 12, 9 + i.level, (12 + 2 * i.level) * beat, int(i.x) + 2000, 0.45 + 0.1 * i.level, 0.5)
         for e in sorted(self.visible(s.enemies), key=lambda e: KINDS[e.kind].height, reverse=True):
-            self.draw_enemy(w, e, k)
-        self.draw_player(w, lights, k)
+            self.draw_enemy(w, h, e, cam, k)
+        self.draw_player(w, k)
         for a in self.visible(s.arrows) if self.state != "title" else ():   # a saved run's would hang in the air there
-            w.draw("arrow", lerp(a.px, a.x, k), GROUND - lerp(a.py, a.y, k), angle=math.atan2(-a.vy, a.vx) or 1e-6, lit=0.4)
+            w.draw("arrow", lerp(a.px, a.x, k), GROUND - lerp(a.py, a.y, k), angle=math.atan2(-a.vy, a.vx) or 1e-6, lit=0.6)
         for m in self.visible(s.embers):
-            x, y = lerp(m.px, m.x, k), GROUND - lerp(m.py, m.y, k)
-            pulse = 0.7 + 0.3 * math.sin(self.t * 6 + m.x)
-            g.rect(x - 1, y - 2, 3, 3, (1, 0.5 * pulse, 0.14))
-            g.rect(x, y - 1, 1, 1, (1, 0.95, 0.7))
-            if len(lights) < 90:
-                lights.append((x, y, 20, 0.6 * pulse, 0.3 * pulse, 0.1))
+            w.draw("ember", lerp(m.px, m.x, k), GROUND - lerp(m.py, m.y, k), glow=0.45 + 0.2 * math.sin(self.t * 6 + m.x))
         if self.plan and self.state == "play" and p.dead <= 0:
             x = s.snap(self.site())
             why = s.why_not(self.plan, x)
-            g.draw(f"{self.plan}/1/0", x, GROUND + 1, flip=x < 0, alpha=0.6, tint=(1, 0.4, 0.4) if why else (0.6, 1, 0.7))
-            self.words(g, why or PLANS[self.plan].hint, x, GROUND + 3, RED if why else WHITE)
+            w.draw(self.art.clips[f"{self.plan}/level1"].frames[0], x, GROUND + 2, flip=x < 0, alpha=0.8, lit=0.0, glow=0.4,
+                   flash=0.12, tint=(4.0, 0.7, 0.6) if why else (1.4, 3.4, 1.7))
+            self.words(h, why or PLANS[self.plan].hint, x - cam, GROUND + 6, RED if why else WHITE)
 
-    def draw_player(self, w, lights, k):
+    def draw_player(self, w, k):
         s, p = self.sim, self.sim.player
         if p.dead > 0:
             return
-        x, y = lerp(p.px, p.x, k), GROUND + 1 - lerp(p.py, p.y, k)
-        w.rect(x - 5, GROUND + 1, 10, 1, (0, 0, 0), 0.35)
+        x, y = lerp(p.px, p.x, k), GROUND + 2 - lerp(p.py, p.y, k)
         inp = self.app.input
         working = self.state == "play" and inp.down("use") and (s.node_near(p.x) or s.building_near(p.x))
         if p.y > 0:
             r = "hero/air"
-        elif working:
-            r = f"hero/work/{min(3, int(p.work / 0.5 * 4))}"
+        elif working:                                         # the blow lands when `work` begins again
+            q, frames = p.work / 0.5, self.art.clips["hero/work"].frames
+            r = frames[(2 if q < 0.2 else 3 if q < 0.4 else 0 if q < 0.85 else 1) % len(frames)]
         elif p.x != p.px:
-            r = self.sheet.frame("hero/run", p.walk / 72, 8)
+            r = self.pose("hero/run", p.walk / STRIDE["hero"])
         else:
             r = "hero/stand"
-        w.draw(r, x, y, flip=p.face < 0, flash=0.7 * p.hurt)
+        w.draw(r, x, y, flip=p.face < 0, flash=0.3 * p.hurt, lit=self.lit)
         if p.drawn < 0.5:
             a = [a for a in s.arrows if abs(a.x - p.x) < 200]
             ax, ay = self.aim() if not a or self.state == "play" else (p.x + 1, p.y + 11)
             aim = (ax - p.x, ay - p.y - 11)
             w.draw("bow", x, y - 13, angle=math.atan2(-aim[1], aim[0]) or 1e-6)
-        lights.append((x, y - 10, 46, 0.34, 0.27, 0.2))
+        self.stage.lamp(x, y - 12, 5, (1.7, 1.05, 0.55))      # whoever plays must see themselves, and what stands before them
 
-    def draw_enemy(self, w, e, k):
+    def draw_enemy(self, w, h, e, cam, k):
         kd = KINDS[e.kind]
-        x, y = lerp(e.px, e.x, k), GROUND + 1 - lerp(e.py, e.y, k)
-        w.rect(x - kd.width / 2, GROUND + 1, kd.width, 1, (0, 0, 0), 0.35)
+        x, y = lerp(e.px, e.x, k), GROUND + 2 - lerp(e.py, e.y, k)
         if kd.flies:
-            r = self.sheet.frame("bat/walk", e.phase, 12)
+            r = self.pose(f"{e.kind}/fly", e.phase * 3)
         elif e.strike > 0:
-            r = f"{e.kind}/hit/{min(2, int(e.strike * 3))}"
+            r = self.pose(f"{e.kind}/hit", min(0.99, 1 - e.strike))
         else:
-            r = self.sheet.frame(f"{e.kind}/walk", e.walk / (kd.height * 1.6), 8)
-        w.draw(r, x, y, flip=e.face < 0, flash=0.8 * e.hurt)
+            r = self.pose(f"{e.kind}/walk", e.walk / STRIDE[e.kind])
+        w.draw(r, x, y - (6 if kd.flies else 0), flip=e.face < 0, flash=0.25 * e.hurt, lit=self.lit,
+               tint=self.pale)
         if e.hp < e.max_hp:
             bw = int(kd.width) + 4
-            top = y - kd.height - 8
-            w.rect(x - bw // 2, top, bw, 2, (0.12, 0.08, 0.12), 0.9, lit=0)
-            w.rect(x - bw // 2, top, max(1, round(bw * max(0, e.hp) / e.max_hp)), 2, RED, lit=0)
+            left, top = x - cam - bw // 2, y - kd.height - 13
+            h.rect(left, top, bw, 2, (0.12, 0.08, 0.12), 0.9)
+            h.rect(left, top, max(1, round(bw * max(0, e.hp) / e.max_hp)), 2, RED)
 
     # ── words and bars ──
     @staticmethod
@@ -517,18 +556,18 @@ class Emberhold(Game):
         h.rect(x, y, round(w * max(0.0, min(1.0, f))), 1, tuple(min(1, c * 1.35) for c in color))
 
     def draw_hud(self, h, cam):
-        s, p, W, inp = self.sim, self.sim.player, self.app.canvas.W, self.app.input
+        s, p, inp = self.sim, self.sim.player, self.app.input
         pad = inp.device == "pad"
-        h.draw("icon/ember", 5, 5)
+        h.draw(self.pose("icon/ember", 0), 5, 5)
         life = s.hearth.hp / s.hearth.max_hp
         low = 0.5 + 0.5 * math.sin(self.t * 9) if life < 0.35 else 0.0   # the bar throbs when the fire is in danger
         self.bar(h, 19, 8, 90, life, (0.95, 0.5 - 0.3 * low, 0.2), back=(0.13 + 0.4 * low, 0.1, 0.15))
-        h.draw("icon/heart", 5, 18)
+        h.draw(self.pose("icon/heart", 0), 5, 18)
         self.bar(h, 19, 21, 60, p.hp / p.max_hp, (0.8, 0.27, 0.3))
         x = W - 8
         for name in ("ember", "stone", "wood"):
             x -= text(h, str(getattr(s, name)), x, 8, align=1.0) + 14
-            h.draw(f"icon/{name}", x, 6)
+            h.draw(self.pose(f"icon/{name}", 0), x, 6)
             x -= 9
         if s.phase == "day":
             left = max(0, math.ceil(DAY - s.t))
@@ -593,7 +632,6 @@ class Emberhold(Game):
 
     def draw_menu(self, h, menu, y, back):
         """Submenus take the whole screen. back: what Esc does at the top."""
-        W, H = self.app.canvas.W, self.app.canvas.H
         if menu.child is not None:
             h.rect(0, 0, W, H, (0.03, 0.02, 0.06), 0.76)
             y = (H - 16 - menus.deepest(menu).height) // 2
@@ -601,10 +639,10 @@ class Emberhold(Game):
         text(h, menus.footer(menu, self.app.input, back), W / 2, 256, DIM, align=0.5)
 
     def draw_pause(self, h, cam):
-        W, menu = self.app.canvas.W, self.menus["pause"]
+        menu = self.menus["pause"]
         if menu.child is None:
             self.draw_hud(h, cam)
-            h.rect(0, 0, W, 270, (0.03, 0.02, 0.06), 0.68)
+            h.rect(0, 0, W, H, (0.03, 0.02, 0.06), 0.68)
             text(h, "Paused", W / 2, 72, GOLD, align=0.5, scale=3)
             kept = f"saved at the dawn of day {self.dawn}" if self.mine else "the run is saved at every dawn"
             text(h, "this run could not be saved" if self.saves.failed() else kept, W / 2, 240,
@@ -612,7 +650,7 @@ class Emberhold(Game):
         self.draw_menu(h, menu, 84, "resume")
 
     def draw_title(self, h, cam):
-        W, menu = self.app.canvas.W, self.menus["title"]
+        menu = self.menus["title"]
         if menu.child is None:
             text(h, "EMBERHOLD", W / 2, 40, GOLD, align=0.5, scale=5)
             text(h, "keep the fire alive for ten nights", W / 2, 86, align=0.5)
@@ -623,8 +661,8 @@ class Emberhold(Game):
         self.draw_menu(h, menu, 82, "quit")
 
     def draw_end(self, h, cam):
-        s, W, won, inp = self.sim, self.app.canvas.W, self.state == "won", self.app.input
-        h.rect(0, 0, W, 270, (0.03, 0.02, 0.06), 0.55)
+        s, won, inp = self.sim, self.state == "won", self.app.input
+        h.rect(0, 0, W, H, (0.03, 0.02, 0.06), 0.55)
         text(h, "The fire still burns" if won else "The fire is out", W / 2, 80, GOLD if won else RED, align=0.5, scale=3)
         when = f"{s.night} nights held" if won else f"it went out on night {s.night}"
         text(h, f"{when}, {s.kills} enemies felled", W / 2, 118, align=0.5)

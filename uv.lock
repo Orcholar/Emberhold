@@ -147,7 +147,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "kor", git = "https://github.com/Desto2000/Kor?rev=aecc515eaf2d77d2b0d8f13cc2000a839b567949" },
+    { name = "kor", git = "https://github.com/Desto2000/Kor?rev=e86c69afe7dab5fdc3a6f572635f1ef608bb1e98" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "warp-lang", specifier = ">=1.9" },
 ]
@@ -178,8 +178,8 @@ wheels = [
 
 [[package]]
 name = "kor"
-version = "0.4.0"
-source = { git = "https://github.com/Desto2000/Kor?rev=aecc515eaf2d77d2b0d8f13cc2000a839b567949#aecc515eaf2d77d2b0d8f13cc2000a839b567949" }
+version = "0.5.0"
+source = { git = "https://github.com/Desto2000/Kor?rev=e86c69afe7dab5fdc3a6f572635f1ef608bb1e98#e86c69afe7dab5fdc3a6f572635f1ef608bb1e98" }
 dependencies = [
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },

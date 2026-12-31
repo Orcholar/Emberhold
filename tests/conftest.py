@@ -2,9 +2,8 @@
 
 import kor.store
 import pytest
-from kor.app import App
 
-from emberhold.game import Emberhold
+from emberhold.game import Emberhold, make_app
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -17,7 +16,7 @@ def no_real_files():
 
 @pytest.fixture(scope="module")
 def played():
-    app, g = App(dev="cpu"), Emberhold(1, music=False)
+    app, g = make_app(dev="cpu"), Emberhold(1, music=False)
     app.headless(g, 5)
     return app, g
 

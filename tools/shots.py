@@ -3,9 +3,8 @@ import sys
 from pathlib import Path
 
 from emberhold.bot import Bot
-from emberhold.game import Emberhold
+from emberhold.game import GROUND, Emberhold, make_app
 from emberhold.sim import DAY
-from kor.app import App
 
 OUT = Path("shots")
 
@@ -15,16 +14,16 @@ class Played(Emberhold):
 
     def command(self, inp):
         c = self.bot(self.sim)
-        inp.mouse = (c.aim[0] - self.cam, 222 - c.aim[1]) if c.shoot or c.build else inp.mouse
+        inp.mouse = (c.aim[0] - self.cam, GROUND - c.aim[1]) if c.shoot or c.build else inp.mouse
         return c
 
 
 def main(seed):
     OUT.mkdir(exist_ok=True)
-    app, game = App(canvas=(480, 270)), Played(seed, music=False)
+    app, game = make_app(), Played(seed, music=False)
 
     def save(name):
-        app.headless(game, 0).image(2).save(OUT / f"{name}.png")
+        app.headless(game, 0).image(1440, 810).save(OUT / f"{name}.png")
 
     app.headless(game, 60)
     save("title")
@@ -41,8 +40,7 @@ def main(seed):
             save(name)
         if not want or game.state in ("won", "lost"):
             break
-    print("missed:", list(want), "| dropped sprites:", game.world.dropped, game.hud.dropped, "| most per tile:",
-          game.world.crowded(), game.hud.crowded())
+    print("missed:", list(want), "| dropped sprites:", game.built.dropped, game.world.dropped, game.hud.dropped)
 
 
 if __name__ == "__main__":
