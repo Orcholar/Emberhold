@@ -1,0 +1,23 @@
+[project]
+name = "emberhold"
+version = "0.1.0"
+description = "A side-scrolling base-defence game: keep the fire alive for ten nights. Built on the kor engine."
+readme = "README.md"
+requires-python = ">=3.10,<3.16"
+dependencies = ["kor", "numpy>=1.26", "warp-lang>=1.9"]
+
+[project.scripts]
+emberhold = "emberhold.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.12.3"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.uv.sources]
+kor = { path = "../../Users/fevzi/Projects/kor", editable = true }
+
+[dependency-groups]
+dev = ["pytest>=8"]
