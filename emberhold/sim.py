@@ -232,6 +232,7 @@ class Sim:
 
     # ── one tick ──
     def step(self, cmd: Cmd, dt: float):
+        self.fade(dt)
         if self.phase == "lost":
             return
         self.t += dt
@@ -246,14 +247,22 @@ class Sim:
                 self.begin_day()
         self.step_player(cmd, dt)
         self.step_buildings(dt)
+        self.bury()                                           # at once, so that the dead neither strike nor draw fire
         self.step_enemies(dt)
         self.step_arrows(dt)
+        self.bury()
         self.step_embers(dt)
-        self.hearth.hurt = max(0.0, self.hearth.hurt - 5 * dt)
         if self.hearth.hp <= 0:
             self.hearth.hp = 0
             self.phase = "lost"
             self.say("lost", 0, 0)
+
+    def fade(self, dt):
+        """The flash after a blow dies away, even once the game is lost."""
+        for things, rate in (((self.player, self.hearth, *self.buildings), 5), (self.enemies, 6), (self.nodes, 4)):
+            for b in things:
+                if b.hurt:
+                    b.hurt = max(0.0, b.hurt - rate * dt)
 
     def spawn(self, kind, side):
         k = KINDS[kind]
@@ -270,7 +279,7 @@ class Sim:
     def step_player(self, cmd, dt):
         p = self.player
         p.px, p.py = p.x, p.y
-        p.hurt, p.cool = max(0.0, p.hurt - 5 * dt), max(0.0, p.cool - dt)
+        p.cool = max(0.0, p.cool - dt)
         p.drawn += dt
         if p.dead > 0:
             p.dead -= dt
@@ -321,6 +330,8 @@ class Sim:
             return
         nd = self.node_near(p.x)
         if nd is None:
+            if b is not None and b.hp < b.max_hp:
+                self.say("denied", b.x, 30, "not enough wood")
             return
         p.face = 1 if nd.x >= p.x else -1
         nd.left -= 1
@@ -406,7 +417,6 @@ class Sim:
     def step_buildings(self, dt):
         fires = [b.x for b in self.buildings if b.plan == "brazier"]
         for b in self.buildings:
-            b.hurt = max(0.0, b.hurt - 5 * dt)
             if b.plan == "tower":
                 warm = any(abs(f - b.x) < 80 for f in fires)
                 b.cool -= dt * (1.5 if warm else 1.0)
@@ -455,7 +465,7 @@ class Sim:
         for e in self.enemies:
             k = KINDS[e.kind]
             e.px, e.py = e.x, e.y
-            e.hurt, e.cool = max(0.0, e.hurt - 6 * dt), max(0.0, e.cool - dt)
+            e.cool = max(0.0, e.cool - dt)
             e.strike = max(0.0, e.strike - 3 * dt)
             e.phase += dt
             goal = 0.0
@@ -477,6 +487,8 @@ class Sim:
                 e.cool, e.strike = k.every, 1.0
                 e.face = 1 if target.x > e.x else -1
                 self.hit(target, k.damage * (1 + 0.06 * (self.night - 1)))
+            if e.push * e.x < 0 and self.blocked(e):
+                e.push = 0.0                                  # an arrow from outside can't knock it through the wall
             if e.push:
                 e.x += e.push * dt
                 e.push *= math.exp(-9 * dt)
@@ -485,6 +497,10 @@ class Sim:
             if k.flies:                                       # swoop down close to the goal
                 low = 8.0 if abs(e.x - goal) < 50 else 46.0
                 e.y += (low + 6 * math.sin(e.phase * 3) - e.y) * min(1.0, 2.2 * dt)
+        self.raze()
+
+    def bury(self):
+        """Takes the dead off the field and leaves their embers."""
         dead = [e for e in self.enemies if e.hp <= 0]
         if dead:
             self.enemies = [e for e in self.enemies if e.hp > 0]
@@ -493,7 +509,6 @@ class Sim:
                 self.say("kill", e.x, e.y + KINDS[e.kind].height / 2, e.kind)
                 for _ in range(KINDS[e.kind].ember):
                     self.embers.append(Ember(e.x, e.y + 8, self.rng.uniform(-40, 40), self.rng.uniform(60, 130)))
-        self.raze()
 
     def hit(self, target, damage):
         target.hp -= damage

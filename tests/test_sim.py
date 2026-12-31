@@ -2,8 +2,8 @@
 
 import pytest
 
-from emberhold.bot import play
-from emberhold.sim import DAY, KINDS, NIGHTS, PLANS, Building, Cmd, Sim, upgrade_cost
+from emberhold.bot import SLOTS, Bot, play
+from emberhold.sim import DAY, KINDS, NIGHTS, PLANS, Building, Cmd, Node, Sim, upgrade_cost
 
 DT = 1 / 60
 
@@ -166,3 +166,81 @@ def test_nights_grow_and_warlords_come_every_fifth():
         q = s.plan_night(n)
         assert sum(k == "warlord" for _, k, _ in q) == (n % 5 == 0)
         assert all(KINDS[k].first <= n for _, k, _ in q) and q == sorted(q, reverse=True)
+
+
+@pytest.mark.parametrize("side", (-1, 1))
+@pytest.mark.parametrize("kind", [k for k in KINDS if not KINDS[k].flies])
+def test_arrows_from_outside_dont_knock_enemies_through_a_wall(kind, side):
+    s = Sim(1)
+    s.player.x = -side * 400
+    w = put(s, "wall", side * 136)
+    e = night(s, kind, side * 160)
+    w.hp = w.max_hp = e.hp = 1e6
+    for _ in range(40):
+        s.damage(e, 1, -side * 55)
+        run(s, seconds=0.3)
+    assert e.x * side > w.x * side and s.hearth.hp == s.hearth.max_hp
+
+
+def test_arrows_still_knock_enemies_back():
+    s = Sim(1)
+    s.player.x = -400
+    put(s, "wall", 136)
+    e = night(s, "raider", 145)
+    s.damage(e, 1, 55)
+    run(s, seconds=0.1)
+    assert e.x > 147
+
+
+@pytest.mark.parametrize("how", ("arrow", "spikes"))
+def test_the_dead_dont_strike(how):
+    s = Sim(1)
+    s.player.x = -400
+    e = night(s, "raider", 10)
+    e.hp, e.cool, names = 0.01, 9.0, []
+    if how == "arrow":
+        s.loose(-20, 9, (10, 9), 12, 330)
+        while "hit" not in names:
+            names += run(s, seconds=DT)
+    else:
+        put(s, "spikes", 10)
+    e.cool = 0.0                                              # it would strike on the very next tick
+    names += run(s, seconds=0.5)
+    assert "kill" in names and "hearth" not in names
+
+
+def test_flashes_fade_even_after_the_end():
+    s = Sim(1)
+    s.nodes[0].hurt = 1.0
+    run(s, seconds=0.1)
+    assert 0 < s.nodes[0].hurt < 1
+    s.phase, s.hearth.hurt = "lost", 1.0
+    run(s, seconds=0.5)
+    assert s.nodes[0].hurt == s.hearth.hurt == 0
+
+
+def test_repair_without_wood_says_why():
+    s = Sim(1)
+    s.wood, s.nodes, s.player.x = 0, [], 72
+    put(s, "wall", 72).hp = 10
+    assert "denied" in run(s, Cmd(use=True), 0.6)
+
+
+def test_the_bot_doesnt_touch_the_worlds_dice():
+    s = Sim(1)
+    s.player.x = -60
+    night(s, "raider", 100)
+    bot, before = Bot(1.0), s.rng.getstate()
+    assert any(bot(s).shoot for _ in range(100)) and s.rng.getstate() == before
+
+
+def test_the_bot_clears_the_ground_it_wants_to_build_on():
+    s = Sim(1)
+    s.sides, s.wood, s.stone = (1,), 100, 0
+    for plan, x in SLOTS[:-1]:
+        put(s, plan, x)
+    s.player.x, s.nodes = 150, [Node(194, kind="tree", left=4)]
+    bot = Bot(1.0)
+    for _ in range(60 * 8):
+        s.step(bot(s), DT)
+    assert any(b.x == s.snap(SLOTS[-1][1]) for b in s.buildings)

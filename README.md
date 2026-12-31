@@ -32,7 +32,11 @@ Options: `--seed N`, `--no-music`, `--silent`, `--fullscreen`, `--seconds N` (th
 | `emberhold/backdrop.py`, `fire.py` | sky, mountains, ground; flames |
 | `emberhold/bot.py` | a simple player, for tests and balancing |
 
-`pyproject.toml` uses the kor checkout at `C:\Users\fevzi\Projects\kor` (editable).
+`pyproject.toml` pins kor to a commit on GitHub. To run the game with a local kor checkout instead:
+
+    uv run --with-editable C:\Users\fevzi\Projects\kor emberhold
+
+Tests and tools:
 
     uv run pytest                          # rules, whole bot games, headless drawing
     uv run python tools/balance.py 6       # how far the bot gets, by seed and skill

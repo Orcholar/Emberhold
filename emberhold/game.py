@@ -15,7 +15,7 @@ from kor.sprites import Sheet, SpriteBatch
 from . import art, sounds
 from .backdrop import Backdrop, mix3
 from .fire import Flames
-from .sim import DAY, KINDS, MAX_LEVEL, NIGHTS, ORDER, PLANS, Cmd, Sim, upgrade_cost
+from .sim import DAY, KINDS, MAX_LEVEL, ORDER, PLANS, Cmd, Sim, upgrade_cost
 
 GROUND = 222
 WHITE, DIM, GOLD, RED = (0.96, 0.94, 0.88), (0.8, 0.79, 0.84), (1.0, 0.78, 0.38), (0.95, 0.4, 0.36)
@@ -101,6 +101,8 @@ class Emberhold(Game):
                 self.set_music()
         elif self.state == "title" and inp.pressed("pause"):
             app.quit()
+        if self.state in ("won", "lost"):
+            self.sim.fade(dt)
         if self.state != "pause":
             self.animate(dt)
 
@@ -203,7 +205,7 @@ class Emberhold(Game):
                 self.sound(name, vary=0)
                 if name == "night":
                     self.banner = (f"Night {extra[0]}", 3.5, (0.76, 0.82, 1.0))
-                elif name == "day" and self.sim.night < NIGHTS:
+                elif name == "day" and self.state != "won":   # the end screen has its own words
                     self.banner = ("Dawn breaks", 3.5, GOLD)
                 elif name == "warlord":
                     self.banner = ("A warlord comes", 3.5, RED)
@@ -233,7 +235,7 @@ class Emberhold(Game):
         w.begin((cam, cy))
         g.begin((cam, cy))
         lights = []
-        self.draw_world(w, g, lights, alpha)
+        self.draw_world(w, g, lights, alpha if self.state == "play" else 1.0)   # the world stands still: no blending
         w.flush(cv)
         self.dust.flush(cv, (cam, cy))
         cv.light(mix3(dark, *AMBIENT), [(x - cam, y - cy, *rest) for x, y, *rest in lights
@@ -261,7 +263,6 @@ class Emberhold(Game):
         w.draw("tent", -58, GROUND + 1)
         for n in self.visible(s.nodes):
             name = (f"{n.kind}/{n.variant}" if n.left > 0 else "stump" if n.kind == "tree" else "rubble")
-            n.hurt = max(0.0, n.hurt - 0.06)
             w.draw(name, n.x + (math.sin(n.hurt * 20) * 1.5 if n.hurt else 0), GROUND + 1, flip=n.x < 0 and n.variant == 1)
         flick = 1 + 0.05 * math.sin(self.t * 13) + 0.04 * math.sin(self.t * 23.7) + 0.12 * self.kick
         life = s.hearth.hp / s.hearth.max_hp
@@ -345,7 +346,9 @@ class Emberhold(Game):
     def draw_hud(self, h, cam):
         s, p, W = self.sim, self.sim.player, self.app.canvas.W
         h.draw("icon/ember", 5, 5)
-        self.bar(h, 19, 8, 90, s.hearth.hp / s.hearth.max_hp, (0.95, 0.5, 0.2))
+        life = s.hearth.hp / s.hearth.max_hp
+        low = 0.5 + 0.5 * math.sin(self.t * 9) if life < 0.35 else 0.0   # the bar throbs when the fire is in danger
+        self.bar(h, 19, 8, 90, life, (0.95, 0.5 - 0.3 * low, 0.2), back=(0.13 + 0.4 * low, 0.1, 0.15))
         h.draw("icon/heart", 5, 18)
         self.bar(h, 19, 21, 60, p.hp / p.max_hp, (0.8, 0.27, 0.3))
         x = W - 8
@@ -377,21 +380,21 @@ class Emberhold(Game):
             text(h, cost, x + 4, 257, GOLD if can else RED, shadow=None)
         b = s.building_near(p.x)
         n = s.node_near(p.x)
-        tip = None
+        tip, tint = None, WHITE
         if b is not None and b.hp < b.max_hp - 1:
-            tip = "hold E: repair (1 wood)"
+            tip, tint = "hold E: repair (1 wood)", WHITE if s.wood else RED
         elif b is not None and b.level < MAX_LEVEL:
             st, em = upgrade_cost(b)
-            tip = f"R: upgrade ({st} stone, {em} ember)"
+            tip, tint = f"R: upgrade ({st} stone, {em} ember)", WHITE if s.stone >= st and s.ember >= em else RED
         elif n is not None:
             tip = "hold E: " + ("chop" if n.kind == "tree" else "mine")
         elif s.night == 0 and s.t < 24:
             tip = ("A/D walk, space jump, mouse shoots", "trees and rocks stand to both sides",
                    "1-4 pick a building, click to place it")[int(s.t // 8)]
         if p.dead > 0:
-            tip = f"back in {math.ceil(p.dead)}"
+            tip, tint = f"back in {math.ceil(p.dead)}", WHITE
         if tip:
-            text(h, tip, W / 2, 235, align=0.5)
+            text(h, tip, W / 2, 235, tint, align=0.5)
         for t, x, y, age, col in self.notes:
             text(h, t, x - cam, y - 16 * (1 - math.exp(-3 * age)), col, align=0.5, alpha=min(1.0, 3 * (1.4 - age)))
         if self.banner[1] > 0:
@@ -415,5 +418,6 @@ class Emberhold(Game):
         s, W, won = self.sim, self.app.canvas.W, self.state == "won"
         h.rect(0, 0, W, 270, (0.03, 0.02, 0.06), 0.55)
         text(h, "The fire still burns" if won else "The fire is out", W / 2, 80, GOLD if won else RED, align=0.5, scale=3)
-        text(h, f"{s.night} nights, {s.kills} enemies felled", W / 2, 118, align=0.5)
+        when = f"{s.night} nights held" if won else f"it went out on night {s.night}"
+        text(h, f"{when}, {s.kills} enemies felled", W / 2, 118, align=0.5)
         text(h, "Enter: hold on, without end" if won else "Enter: light it again", W / 2, 140, DIM, align=0.5)

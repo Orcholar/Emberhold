@@ -147,7 +147,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "kor", editable = "../../Users/fevzi/Projects/kor" },
+    { name = "kor", git = "https://github.com/Desto2000/Kor?rev=49204b78f859211be643d89540a13b44a5384c89" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "warp-lang", specifier = ">=1.9" },
 ]
@@ -179,7 +179,7 @@ wheels = [
 [[package]]
 name = "kor"
 version = "0.2.0"
-source = { editable = "../../Users/fevzi/Projects/kor" }
+source = { git = "https://github.com/Desto2000/Kor?rev=49204b78f859211be643d89540a13b44a5384c89#49204b78f859211be643d89540a13b44a5384c89" }
 dependencies = [
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
@@ -191,18 +191,6 @@ dependencies = [
     { name = "warp-lang", version = "1.19.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "warp-lang", version = "1.20.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "numpy", specifier = ">=1.26" },
-    { name = "pillow", specifier = ">=10" },
-    { name = "pyglet", specifier = ">=2.0" },
-    { name = "sounddevice", specifier = ">=0.4" },
-    { name = "warp-lang", specifier = ">=1.9" },
-]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=8" }]
 
 [[package]]
 name = "numpy"

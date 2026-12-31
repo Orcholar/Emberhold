@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+
 from .sim import DAY, KINDS, Cmd, PLANS, Sim, upgrade_cost, MAX_LEVEL
 
 SLOTS = [("wall", 104), ("tower", 72), ("spikes", 120), ("wall", 136), ("tower", 56), ("brazier", 88), ("spikes", 152),
@@ -9,8 +11,9 @@ SLOTS = [("wall", 104), ("tower", 72), ("spikes", 120), ("wall", 136), ("tower",
 
 
 class Bot:
-    def __init__(self, skill=1.0):
+    def __init__(self, skill=1.0, seed=0):
         self.skill = skill                                    # chance per tick to act when it could
+        self.rng = random.Random(seed)                        # not the world's: the same seed keeps the same waves
 
     def __call__(self, s: Sim) -> Cmd:
         p, c = s.player, Cmd()
@@ -39,6 +42,9 @@ class Bot:
                 at = s.snap(side * x)
                 if any(abs(b.x - at) < 16 for b in s.buildings):
                     continue
+                block = next((n for n in s.nodes if n.left and abs(n.x - at) < 14), None)
+                if block:                                     # nothing can be built before it is cleared
+                    return self.harvest(s, c, block)
                 pl = PLANS[plan]
                 if s.wood >= pl.wood and s.stone >= pl.stone:
                     if abs(at - p.x) < 100:
@@ -58,7 +64,9 @@ class Bot:
         nodes = [n for n in s.nodes if n.left and n.kind == kind] or [n for n in s.nodes if n.left]
         if not nodes:
             return c
-        n = min(nodes, key=lambda n: abs(n.x - s.player.x) + abs(n.x) * 0.3)
+        return self.harvest(s, c, min(nodes, key=lambda n: abs(n.x - s.player.x) + abs(n.x) * 0.3))
+
+    def harvest(self, s, c, n):
         if abs(n.x - s.player.x) < 8:
             c.use = True
             return c
@@ -71,7 +79,7 @@ class Bot:
             e = min(foes, key=lambda e: abs(e.x))
             k = KINDS[e.kind]
             c.aim = (e.x, e.y + k.height / 2)
-            c.shoot = s.rng.random() < self.skill * 0.2
+            c.shoot = self.rng.random() < self.skill * 0.2
             if abs(e.x - p.x) < 34:                           # keep out of reach
                 c.move = -1 if e.x > p.x else 1
                 return c
@@ -86,7 +94,7 @@ class Bot:
 
 def play(seed=0, nights=10, skill=1.0, limit=3600.0, dt=1 / 60):
     """Runs a whole game; returns the Sim and a line per night."""
-    s, bot, log, seen = Sim(seed), Bot(skill), [], 0
+    s, bot, log, seen = Sim(seed), Bot(skill, seed), [], 0
     t = 0.0
     while s.phase != "lost" and t < limit and not (s.phase == "day" and s.night >= nights):
         s.step(bot(s), dt)

@@ -30,9 +30,9 @@ def main(seed):
     save("title")
     game.state = "play"
     want = {"day1": lambda s: s.night == 0 and s.t > 20, "dusk": lambda s: s.night == 1 and s.phase == "day" and s.t > DAY - 4,
-            "night2": lambda s: s.night == 2 and s.phase == "night" and any(abs(e.x) < 230 for e in s.enemies),
+            "night2": lambda s: s.night == 2 and s.phase == "night" and any(abs(e.x) < 290 for e in s.enemies),
             "night5": lambda s: any(e.kind == "warlord" and abs(e.x) < 230 for e in s.enemies),
-            "night8": lambda s: s.night == 8 and sum(abs(e.x) < 250 for e in s.enemies) > 7,
+            "night8": lambda s: s.night == 8 and sum(abs(e.x) < 290 for e in s.enemies) > 4,
             "end": lambda s: game.state in ("won", "lost")}
     for _ in range(60 * 60 * 20):
         app.headless(game, 1, draw=False)

@@ -13,8 +13,9 @@ nights. First playable written 2026-12-31. "Emberhold" is a working title. READM
 ## Environment
 
 - uv only. `uv run emberhold`; Python 3.14; Windows 11, RTX 3060 Ti, 360 Hz screen.
-- kor is an editable path dependency (`pyproject.toml` → `../../Users/fevzi/Projects/kor`): edits there apply at once, but
-  the game doesn't install on another computer until this points to GitHub (kor 0.2.0, commit 49204b7, has all it needs).
+- kor is pinned to a GitHub commit in `pyproject.toml` (0.2.0, 49204b7), so the game installs anywhere. Edits in the local
+  checkout (`C:\Users\fevzi\Projects\kor`) don't apply by themselves: try them with
+  `uv run --with-editable C:\Users\fevzi\Projects\kor emberhold`, then push kor, change `rev` and run `uv sync`.
 - **kor's checkout holds uncommitted work that isn't part of this game** (`midi.py`, key-release in `window.py`, arrows
   in `cells.py`, a few lines of `CLAUDE.md`; claude fm's play mode uses it). Leave it out of commits: stage by file or
   hunk. The game doesn't depend on it.
@@ -23,7 +24,8 @@ nights. First playable written 2026-12-31. "Emberhold" is a working title. READM
 
 - `sim.py` is the whole game without graphics, sound or clock: `Sim.step(Cmd, dt)`; results come out as `events` tuples.
   y is height above ground there, and y down on screen (`GROUND - h` in `game.py`). All balance numbers live here.
-  Same seed and commands → same game (a test checks it), so use `sim.rng`, never `random`, inside it.
+  Same seed and commands → same game (a test checks it), so use `sim.rng`, never `random`, inside it. Nothing outside may
+  draw from `sim.rng` (the bot has its own) or change the sim's state (hit flashes fade in `Sim.fade`).
 - `game.py` maps input → `Cmd`, events → sound, particles and notes, and draws. States: title, play, pause, won, lost.
 - Frame order: backdrop → lit sprites → dust → `canvas.light()` → flames → sparks → glow sprites → HUD.
 - `art.py` draws every sprite in code; `tools/sheet.py` shows them. Sprite names are `plan/level/damage`,
@@ -33,10 +35,12 @@ nights. First playable written 2026-12-31. "Emberhold" is a working title. READM
 
 ## Verified 2026-12-31
 
-- 39 game tests and 22 kor tests pass. The suites are independent: run them in parallel.
+- 56 game tests pass (and 22 in kor). The suites and test files are independent: run them in parallel.
+- After the review fixes (knockback through walls, the dead striking, jitter on the end screens): 24 bot games per skill,
+  mean last night 9.9 / 9.5 / 6.8 at skill 1 / 0.4 / 0, about as before the fixes (9.8 / 9.4 / 6.6).
 - Real window, bot at 3x speed through a night: ~353 fps, frame p50 2.8 / p99 5.1 ms, 0 audio underruns, both music
   changes happened, no composer processes left after closing.
-- Balance is tuned with the bot only: gathering, building and shooting falls on nights 8–10; never shooting on 5–8. The bot
+- Balance is tuned with the bot only: gathering, building and shooting falls on nights 9–10; never shooting on 3–8. The bot
   has never won, and doesn't try to pick up every ember or upgrade well. **No person has play-tested it yet.**
 
 ## Open

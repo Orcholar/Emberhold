@@ -99,3 +99,34 @@ def test_sprite_names_all_exist(fresh):
                 s.buildings.append(Building(-200 + 12 * i, hp=100 * f, max_hp=100, plan=p, level=lv))
     app.headless(g, 0)
     assert g.world.dropped == 0
+
+
+def test_dawn_is_announced_after_winning_too(fresh):
+    from emberhold.sim import NIGHTS
+    app, g = fresh
+    for n, state, banner in ((3, "play", "Dawn breaks"), (NIGHTS, "won", ""), (NIGHTS + 1, "play", "Dawn breaks")):
+        g.state, g.banner = "play", ("", 0.0, (1, 1, 1))
+        g.sim.phase, g.sim.night, g.sim.queue = "night", n, []
+        app.headless(g, 1, draw=False)
+        assert (g.state, g.banner[0]) == (state, banner), n
+
+
+def test_the_world_stands_still_once_the_game_is_lost(fresh, monkeypatch):
+    """Drawn between two ticks, a stopped world must not swing between the last two positions."""
+    app, g = fresh
+    g.state = "play"
+    g.sim.phase, g.sim.queue = "night", [(1e9, "raider", 1)]
+    e = g.sim.spawn("raider", 1)
+    e.x = e.px = 100
+    app.headless(g, 5)
+    assert e.x != e.px
+    seen, real = [], g.world.draw
+    monkeypatch.setattr(g.world, "draw", lambda r, x, y, **kw: (seen.append(x), real(r, x, y, **kw)))
+    for state, still in (("play", False), ("won", True), ("lost", True)):
+        g.state = state
+        frames = []
+        for alpha in (0.0, 1.0):
+            seen.clear()
+            g.draw(app.canvas, alpha)
+            frames.append([x for x in seen if 85 < x < 115])  # the raider, the only thing there
+        assert frames[0] and (frames[0] == frames[1]) == still, state
