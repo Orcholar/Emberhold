@@ -4,25 +4,29 @@ from __future__ import annotations
 
 import math
 import random
+import sys
 
 import numpy as np
 from kor.app import Game
-from kor.font import add_font, text
+from kor.font import add_font, text, width
 from kor.particles import Particles
 from kor.sound import SR, RemoteComposer
 from kor.sprites import Sheet, SpriteBatch
+from kor.store import Settings
 
-from . import art, sounds
+from . import art, menus, sounds
+from .aim import aim_at, shift
 from .backdrop import Backdrop, mix3
 from .fire import Flames
+from .menus import both, busy, label
+from .saves import Memory, Saves
 from .sim import DAY, KINDS, MAX_LEVEL, ORDER, PLANS, Cmd, Sim, upgrade_cost
 
 GROUND = 222
 WHITE, DIM, GOLD, RED = (0.96, 0.94, 0.88), (0.8, 0.79, 0.84), (1.0, 0.78, 0.38), (0.95, 0.4, 0.36)
 AMBIENT = [np.array(c) for c in ((1.0, 1.0, 1.0), (0.86, 0.62, 0.58), (0.4, 0.44, 0.68))]
-KEYS = {"left": ("a", "left"), "right": ("d", "right"), "jump": ("space", "w", "up"), "fire": ("mouse_left",),
-        "cancel": ("mouse_right",), "use": ("e",), "upgrade": ("r",), "night": ("n",), "pause": ("escape", "p"),
-        "ok": ("enter",), "mute": ("m",), "quit": ("q",)}
+SETTINGS = dict(music=0.6, effects=0.8, unmuted=0.6, shake=True, rumble=True, fullscreen=False, keys={})
+RUMBLE = {"shoot": (0.0, 0.3, 0.06), "ouch": (0.5, 0.3, 0.15), "hearth": (0.7, 0.2, 0.25), "fall": (1.0, 0.6, 0.5)}
 
 
 def lerp(a, b, k):
@@ -30,15 +34,18 @@ def lerp(a, b, k):
 
 
 class Emberhold(Game):
-    def __init__(self, seed=None, music=True, state="title"):
+    def __init__(self, seed=None, music=True, state="title", store=None, fullscreen=False):
+        """store: a kor Store for the settings and the saved run; without one, nothing is kept."""
         self.seed = seed if seed is not None else random.randrange(1 << 30)
+        self.used = state != "title"                          # this seed's world was played: the next game takes another
         self.music, self.state = music, state
+        self.store, self.full = store or Memory(), fullscreen
+        self.settings = self.saved = None
 
     def load(self, app):
-        for k, v in KEYS.items():
-            app.input.bind(k, *v)
-        for i in range(len(ORDER)):
-            app.input.bind(f"slot{i}", str(i + 1))
+        menus.bind(app.input)
+        self.load_settings(app)
+        self.saves = Saves(self.store)
         dev = app.canvas.dev
         self.sheet = Sheet()
         art.fill(self.sheet)
@@ -54,17 +61,118 @@ class Emberhold(Game):
         if self.music:                                        # each composes in its own process, ahead of time
             app.mixer.add_deck("calm", RemoteComposer(self.seed))
             app.mixer.add_deck("war", RemoteComposer(self.seed + 1, "war"))
-            app.mixer.play_music("calm", fade=4)
-        self.muted = False
-        self.reset()
+        self.menus = {"pause": menus.pause_menu(self)}
+        start = self.state
+        self.to_title()
+        if start != "title":
+            self.reset()
+            self.state = start
+        self.set_music(4)
 
     def reset(self):
-        self.sim = Sim(self.seed)
+        self.show(Sim(self.seed))
+
+    def show(self, sim):
+        """A world comes on stage: a new one or a saved one."""
+        self.sim = sim
         self.t = self.kick = self.shake = 0.0
         self.cam = self.cam0 = -240.0
-        self.plan = None
+        self.plan = self.ghost = None                         # the building in hand; with a pad, how far the stick moved it
         self.notes = []                                       # floating texts: [text, x, y, age, colour]
         self.banner = ("", 0.0, WHITE)
+        self.mine = False                                     # the saved run is this one
+        self.point0 = self.point = None                       # where the pad aims, at the last two ticks
+
+    # ── settings ──
+    def load_settings(self, app):
+        s = self.settings = Settings(self.store, **SETTINGS)
+        for k in ("music", "effects", "unmuted"):             # the file may hold any number
+            setattr(s, k, min(1.0, max(0.0, getattr(s, k))))
+        s.unmuted = s.unmuted or SETTINGS["unmuted"]
+        menus.apply(app.input, s.keys)
+        self.kept = self.values()
+        app.mixer.sfx, app.mixer.music = s.effects, s.music or s.unmuted
+        self.pointer = True
+        switch, self.full = app.fullscreen, self.full or s.fullscreen
+
+        def fullscreen(on=None):                              # F11 and Alt+Enter come through here too
+            self.full = s.fullscreen = not self.full if on is None else bool(on)
+            switch(self.full)
+
+        app.fullscreen = fullscreen
+        if self.full:
+            switch(True)
+
+    def values(self):
+        self.settings.keys = self.app.input.custom()
+        return {k: getattr(self.settings, k) for k in SETTINGS}
+
+    def remember(self):
+        """On leaving a menu, not at each step of a slider: M must bring back the volume from before it went to 0."""
+        self.settings.unmuted = self.settings.music or self.settings.unmuted
+        now = self.values()
+        if now != self.kept and self.settings.save():
+            self.kept = now
+
+    def default_settings(self):
+        self.settings.reset()                                 # not the keys: values() reads them from the input again
+        self.set_volume()
+        if self.full:
+            self.app.fullscreen(False)
+
+    def set_volume(self, _=None):
+        """Music at 0 is off: its composer rests."""
+        s, m = self.settings, self.app.mixer
+        m.sfx = s.effects
+        if s.music > 0:
+            m.music = s.music
+            if m.current is None:
+                self.set_music(0.6)
+        else:
+            m.play_music(None, 0.6)
+
+    def mute(self):
+        s = self.settings
+        if s.music > 0:
+            s.unmuted, s.music = s.music, 0.0
+        else:
+            s.music = s.unmuted
+        self.set_volume()
+
+    def rumble(self, strong, weak=0.0, seconds=0.2):
+        if self.settings.rumble:
+            self.app.pads.rumble(strong, weak, seconds)
+
+    def close(self):
+        if self.settings is not None:
+            self.remember()
+        if hasattr(self, "saves"):
+            self.saves.close()
+
+    # ── from screen to screen ──
+    def to_title(self):
+        self.state, self.saved = "title", self.saves.load()
+        self.show(self.saved or Sim(self.seed))               # one's own fort stands behind the title
+        self.menus["title"] = menus.title_menu(self)
+        self.set_music()
+
+    def new_game(self):
+        """An older run stays saved until this one sees its first dawn."""
+        if self.used or self.state != "title":
+            self.seed += 1
+        self.used = True
+        self.reset()
+        self.begin()
+
+    def go_on(self):
+        self.mine, self.dawn = True, self.sim.night + 1
+        self.banner = (f"Day {self.sim.night + 1}", 3.5, GOLD)
+        self.begin()
+
+    def begin(self):
+        self.state = "play"
+        menus.let_go(self.app.input)                          # the click on "Resume" mustn't loose an arrow
+        self.set_music()
 
     # ── a tick ──
     def update(self, dt):
@@ -72,55 +180,99 @@ class Emberhold(Game):
         self.t += dt
         info, kick, pos = app.mixer.beat()
         self.kick = math.exp(-(pos - kick) / SR * 7) if kick is not None and pos >= kick else 0.0
-        if inp.pressed("mute") and self.music:
-            self.muted = not self.muted
-            app.mixer.play_music(None if self.muted else self.deck(), fade=0.6)
+        menu = self.menus.get(self.state)
+        if inp.pressed("mute") and not (menu and busy(inp)):
+            self.mute()
         if self.state == "play":
-            if inp.pressed("cancel") and self.plan:
+            pad, stop = inp.device == "pad", inp.pressed("menu") or inp.pressed("pause")
+            if self.plan and (inp.pressed("cancel") or stop and not pad):
                 self.plan = None
-            elif inp.pressed("pause"):
-                if self.plan:
-                    self.plan = None
-                else:
-                    self.state = "pause"
+            elif stop:
+                self.state = "pause"
+                self.menus["pause"].reset()
             else:
                 self.sim.step(self.command(inp), dt)
                 self.react()
-        elif self.state == "pause":
-            if inp.pressed("pause") or inp.pressed("ok"):
-                self.state = "play"
-            elif inp.pressed("quit"):
-                app.quit()
-        elif inp.pressed("ok") or (self.state == "title" and inp.pressed("fire")):
-            if self.state in ("title", "won"):
-                self.state = "play"
-            else:                                             # lost: a new world
-                self.seed += 1
-                self.reset()
-                self.state = "play"
-                self.set_music()
-        elif self.state == "title" and inp.pressed("pause"):
-            app.quit()
+        elif menu:
+            self.step_menu(menu, inp, dt)
+        elif inp.pressed("ok"):
+            if self.state == "won":
+                self.begin()
+            else:
+                self.new_game()
+        elif inp.pressed("leave"):
+            self.to_title()
         if self.state in ("won", "lost"):
             self.sim.fade(dt)
         if self.state != "pause":
             self.animate(dt)
+        if self.pointer != (inp.device != "pad"):
+            self.pointer = not self.pointer
+            self.show_pointer(self.pointer)
+
+    def step_menu(self, menu, inp, dt):
+        child, at, last = menu.child, menu.at, len(menu.items) - 1
+        if self.state == "pause" and not busy(inp) and (inp.pressed("menu") or inp.pressed("pause")):
+            menu.reset()                                      # Start leaves from any depth
+            left = True
+        elif self.state == "title" and child is None and not busy(inp) and inp.device == "pad" and inp.pressed("menu"):
+            return self.go_on() if self.saved else self.new_game()      # Start starts, whatever row is chosen
+        else:
+            left = not menu.update(inp, dt)
+        if child is not None and menu.child is None:
+            self.remember()
+        if left and self.state == "pause":
+            self.begin()
+        elif left:                                            # Esc on the title: to "Quit", and from there out
+            if at == last:
+                self.app.quit()
+            menu.at = last
+
+    @staticmethod
+    def show_pointer(on):
+        """The system's arrow over the window; a pad has no use for it. (kor has no call for this yet.)"""
+        if "pyglet" in sys.modules:
+            import pyglet
+            for w in pyglet.app.windows:
+                w.set_mouse_visible(on)
+
+    def aim(self):
+        """Where the bow points, in the world."""
+        inp = self.app.input
+        if inp.device == "pad":
+            return aim_at(self.sim, inp.stick("right"))
+        return inp.mouse[0] + self.cam, GROUND - inp.mouse[1]
+
+    def site(self):
+        """Where the building in hand would stand (before it snaps to the grid)."""
+        if self.app.input.device != "pad":
+            return self.app.input.mouse[0] + self.cam
+        p = self.sim.player
+        return p.x + (self.ghost if self.ghost is not None else 40 * p.face)
 
     def command(self, inp):
-        s, c = self.sim, Cmd()
+        s, c, pad = self.sim, Cmd(), inp.device == "pad"
+        plan = self.plan
         for i, name in enumerate(ORDER):
             if inp.pressed(f"slot{i}"):
                 self.plan = None if self.plan == name else name
-        if inp.wheel:
-            i = ORDER.index(self.plan) if self.plan else (-1 if inp.wheel < 0 else 0)
-            self.plan = ORDER[(i - int(math.copysign(1, inp.wheel))) % len(ORDER)]
-        c.move, c.jump = inp.axis("left", "right"), inp.down("jump")
-        c.aim = (inp.mouse[0] + self.cam, GROUND - inp.mouse[1])
-        c.use, c.upgrade = inp.down("use"), inp.pressed("upgrade")
+        turn = int(inp.pressed("next")) - int(inp.pressed("prev"))
+        turn = turn or (-int(math.copysign(1, inp.wheel)) if inp.wheel else 0)
+        if turn:
+            i = ORDER.index(self.plan) if self.plan else (-1 if turn > 0 else 0)
+            self.plan = ORDER[(i + turn) % len(ORDER)]
+        if self.plan is None or plan is None:
+            self.ghost = None                                 # each time it is taken out, it stands in front of the player
+        c.move = inp.axis("left", "right")
         if self.plan:
-            c.build = self.plan if inp.pressed("fire") else None
+            if pad and inp.stick("right")[0]:
+                self.ghost = shift(self.site() - s.player.x, inp.stick("right")[0], self.app.clock.dt)
+            c.aim = (self.site(), 5.0) if pad else self.aim()
+            c.build = self.plan if inp.pressed("fire") or pad and inp.pressed("jump") else None
         else:
-            c.shoot = inp.down("fire")
+            c.aim, c.shoot = self.aim(), inp.down("fire")
+        c.jump = inp.down("jump") and not (pad and self.plan)   # there the jump button places it
+        c.use, c.upgrade = inp.down("use"), inp.pressed("upgrade")
         c.skip = inp.pressed("night") and s.phase == "day"
         return c
 
@@ -128,14 +280,18 @@ class Emberhold(Game):
         return "war" if self.sim.phase == "night" and self.state != "title" else "calm"
 
     def set_music(self, fade=3.0):
-        if self.music and not self.muted:
+        if self.music and self.settings.music > 0:
             self.app.mixer.play_music(self.deck(), fade)
 
     def animate(self, dt):
-        p = self.sim.player
+        inp = self.app.input
         self.cam0 = self.cam
-        look = 0.22 * (self.app.input.mouse[0] - 240) if self.state == "play" else 0.0
-        self.cam += (p.x + look - 240 - self.cam) * (1 - math.exp(-7 * dt))
+        x, look = self.sim.player.x if self.state != "title" else -26.0, 0.0
+        if self.state == "play":
+            look = 0.22 * (240 * inp.stick("right")[0] if inp.device == "pad" else inp.mouse[0] - 240)
+        self.cam += (x + look - 240 - self.cam) * (1 - math.exp(-7 * dt))
+        now = self.aim() if self.state == "play" and inp.device == "pad" else None
+        self.point0, self.point = self.point or now, now
         self.shake = max(0.0, self.shake - 9 * dt)
         self.dust.update(dt)
         self.sparks.update(dt)
@@ -156,13 +312,20 @@ class Emberhold(Game):
         if gain > 0.03:
             self.app.mixer.play(self.sounds[name], gain, pan, 1 + random.uniform(-vary, vary))
 
+    def click(self, name):
+        """The menus' sounds."""
+        self.sound(name, vary=0)
+
     def note(self, s, x, h, color=WHITE):
         self.notes = [n for n in self.notes if not (n[0] == s and n[3] < 0.5)]
         self.notes.append([s, x, GROUND - h, 0.0, color])
 
     def react(self):
+        p = self.sim.player
         for name, x, h, *extra in self.sim.events:
             y = GROUND - h
+            if name in RUMBLE and (name != "shoot" or p.drawn == 0 and x == p.x):   # towers shoot as well
+                self.rumble(*RUMBLE[name])
             if name in self.sounds and name not in ("denied", "warlord", "night", "day", "won", "lost"):
                 self.sound(name, x, vary=0.0 if name in ("upgrade", "revive") else 0.08)
             if name == "hit":
@@ -213,6 +376,12 @@ class Emberhold(Game):
                 elif name in ("won", "lost"):
                     self.state = name
                     self.plan = None
+                if name == "day":
+                    self.saves.keep(self.sim)
+                    self.mine, self.dawn = True, self.sim.night + 1
+                elif name == "lost" and self.mine:
+                    self.saves.drop()
+                    self.mine = False
                 self.set_music()
         self.sim.events.clear()
 
@@ -221,9 +390,10 @@ class Emberhold(Game):
         s = self.sim
         if self.state == "pause":
             alpha = 1.0
+        self.alpha = alpha
         cam = lerp(self.cam0, self.cam, alpha)
         cy = 0.0
-        if self.shake > 0:
+        if self.shake > 0 and self.settings.shake:
             cam += random.uniform(-1, 1) * self.shake
             cy = random.uniform(-1, 1) * self.shake
         cam, cy = math.floor(cam), math.floor(cy)
@@ -250,7 +420,7 @@ class Emberhold(Game):
         g.flush(cv)
         h = self.hud
         h.begin()
-        {"title": self.draw_title, "play": self.draw_hud, "pause": self.draw_hud, "won": self.draw_end,
+        {"title": self.draw_title, "play": self.draw_hud, "pause": self.draw_pause, "won": self.draw_end,
          "lost": self.draw_end}[self.state](h, cam)
         h.flush(cv)
 
@@ -281,7 +451,7 @@ class Emberhold(Game):
         for e in sorted(self.visible(s.enemies), key=lambda e: KINDS[e.kind].height, reverse=True):
             self.draw_enemy(w, e, k)
         self.draw_player(w, lights, k)
-        for a in self.visible(s.arrows):
+        for a in self.visible(s.arrows) if self.state != "title" else ():   # a saved run's would hang in the air there
             w.draw("arrow", lerp(a.px, a.x, k), GROUND - lerp(a.py, a.y, k), angle=math.atan2(-a.vy, a.vx) or 1e-6, lit=0.4)
         for m in self.visible(s.embers):
             x, y = lerp(m.px, m.x, k), GROUND - lerp(m.py, m.y, k)
@@ -291,10 +461,10 @@ class Emberhold(Game):
             if len(lights) < 90:
                 lights.append((x, y, 20, 0.6 * pulse, 0.3 * pulse, 0.1))
         if self.plan and self.state == "play" and p.dead <= 0:
-            x = s.snap(self.app.input.mouse[0] + self.cam)
+            x = s.snap(self.site())
             why = s.why_not(self.plan, x)
             g.draw(f"{self.plan}/1/0", x, GROUND + 1, flip=x < 0, alpha=0.6, tint=(1, 0.4, 0.4) if why else (0.6, 1, 0.7))
-            text(g, why or PLANS[self.plan].hint, x, GROUND + 8, RED if why else WHITE, align=0.5)
+            self.words(g, why or PLANS[self.plan].hint, x, GROUND + 3, RED if why else WHITE)
 
     def draw_player(self, w, lights, k):
         s, p = self.sim, self.sim.player
@@ -315,7 +485,8 @@ class Emberhold(Game):
         w.draw(r, x, y, flip=p.face < 0, flash=0.7 * p.hurt)
         if p.drawn < 0.5:
             a = [a for a in s.arrows if abs(a.x - p.x) < 200]
-            aim = (inp.mouse[0] + self.cam - p.x, GROUND - inp.mouse[1] - p.y - 11) if not a or self.state == "play" else (1, 0)
+            ax, ay = self.aim() if not a or self.state == "play" else (p.x + 1, p.y + 11)
+            aim = (ax - p.x, ay - p.y - 11)
             w.draw("bow", x, y - 13, angle=math.atan2(-aim[1], aim[0]) or 1e-6)
         lights.append((x, y - 10, 46, 0.34, 0.27, 0.2))
 
@@ -337,6 +508,14 @@ class Emberhold(Game):
             w.rect(x - bw // 2, top, max(1, round(bw * max(0, e.hp) / e.max_hp)), 2, RED, lit=0)
 
     # ── words and bars ──
+    @staticmethod
+    def words(batch, s, x, y, color):
+        """A line on the ground. Red would drown in the glow of the fire: it gets a dark strip."""
+        if color is RED:
+            w = width(batch.sheet, s)
+            batch.rect(int(x - w / 2) - 3, y - 1, w + 6, 10, (0.04, 0.03, 0.06), 0.8)
+        text(batch, s, x, y, color, align=0.5)
+
     def bar(self, h, x, y, w, f, color, back=(0.13, 0.1, 0.15)):
         h.rect(x - 1, y - 1, w + 2, 7, (0.04, 0.03, 0.06), 0.85)
         h.rect(x, y, w, 5, back)
@@ -344,7 +523,8 @@ class Emberhold(Game):
         h.rect(x, y, round(w * max(0.0, min(1.0, f))), 1, tuple(min(1, c * 1.35) for c in color))
 
     def draw_hud(self, h, cam):
-        s, p, W = self.sim, self.sim.player, self.app.canvas.W
+        s, p, W, inp = self.sim, self.sim.player, self.app.canvas.W, self.app.input
+        pad = inp.device == "pad"
         h.draw("icon/ember", 5, 5)
         life = s.hearth.hp / s.hearth.max_hp
         low = 0.5 + 0.5 * math.sin(self.t * 9) if life < 0.35 else 0.0   # the bar throbs when the fire is in danger
@@ -358,7 +538,7 @@ class Emberhold(Game):
             x -= 9
         if s.phase == "day":
             left = max(0, math.ceil(DAY - s.t))
-            head, sub = f"Day {s.night + 1}", f"night falls in {left}s   N: now"
+            head, sub = f"Day {s.night + 1}", f"night falls in {left}s   {label(inp, 'night')}: now"
             side = "both sides" if len(s.sides) == 2 else "the west" if s.sides[0] < 0 else "the east"
             text(h, f"they will come from {side}", W / 2, 28, RED if left < 15 else WHITE, align=0.5)
         else:
@@ -369,55 +549,90 @@ class Emberhold(Game):
             n = sum(1 for e in s.enemies if (e.x < cam - 8 if side < 0 else e.x > cam + W + 8))
             if n:
                 text(h, f"< {n}" if side < 0 else f"{n} >", 6 if side < 0 else W - 6, 150, RED, align=0.0 if side < 0 else 1.0)
+        if self.state == "pause":                             # the menu needs the rest of the screen
+            return
         x0 = W // 2 - 2 * 62
         for i, name in enumerate(ORDER):
             pl, x = PLANS[name], x0 + i * 62
             on, can = self.plan == name, s.wood >= pl.wood and s.stone >= pl.stone
             h.rect(x, 246, 60, 21, GOLD if on else (0.3, 0.27, 0.34), 0.9)
             h.rect(x + 1, 247, 58, 19, (0.09, 0.07, 0.11), 0.92)
-            text(h, f"{i + 1} {pl.name}", x + 4, 248, WHITE if can else DIM)
+            key = inp.label(f"slot{i}")
+            key = f"{key} " if key and width(h.sheet, f"{key} {pl.name}") <= 53 else ""
+            text(h, key + pl.name, x + 4, 248, WHITE if can else DIM)
             cost = f"{pl.wood}w" + (f" {pl.stone}s" if pl.stone else "")
             text(h, cost, x + 4, 257, GOLD if can else RED, shadow=None)
+        if pad:
+            text(h, label(inp, "prev"), x0 - 8, 252, DIM, align=1.0)
+            text(h, label(inp, "next"), x0 + 4 * 62 + 6, 252, DIM)
         b = s.building_near(p.x)
         n = s.node_near(p.x)
+        use = f"hold {label(inp, 'use')}: "
         tip, tint = None, WHITE
-        if b is not None and b.hp < b.max_hp - 1:
-            tip, tint = "hold E: repair (1 wood)", WHITE if s.wood else RED
+        if self.plan:
+            tip = f"{label(inp, 'fire')}: place     {label(inp, 'cancel')}: put away"
+        elif b is not None and b.hp < b.max_hp - 1:
+            tip, tint = use + "repair (1 wood)", WHITE if s.wood else RED
         elif b is not None and b.level < MAX_LEVEL:
             st, em = upgrade_cost(b)
-            tip, tint = f"R: upgrade ({st} stone, {em} ember)", WHITE if s.stone >= st and s.ember >= em else RED
+            tip = f"{label(inp, 'upgrade')}: upgrade ({st} stone, {em} ember)"
+            tint = WHITE if s.stone >= st and s.ember >= em else RED
         elif n is not None:
-            tip = "hold E: " + ("chop" if n.kind == "tree" else "mine")
+            tip = use + ("chop" if n.kind == "tree" else "mine")
         elif s.night == 0 and s.t < 24:
-            tip = ("A/D walk, space jump, mouse shoots", "trees and rocks stand to both sides",
-                   "1-4 pick a building, click to place it")[int(s.t // 8)]
+            pick, fire = both(inp, *(("prev", "next") if pad else ("slot0", "slot3"))), label(inp, "fire")
+            tip = (f"{both(inp, 'left', 'right')} walk, {label(inp, 'jump')} jump, {'R-stick aim, ' if pad else ''}{fire} shoot",
+                   "trees and rocks stand to both sides", f"{pick} pick a building, {fire} place it")[int(s.t // 8)]
         if p.dead > 0:
             tip, tint = f"back in {math.ceil(p.dead)}", WHITE
         if tip:
-            text(h, tip, W / 2, 235, tint, align=0.5)
+            self.words(h, tip, W / 2, 235, tint)
         for t, x, y, age, col in self.notes:
             text(h, t, x - cam, y - 16 * (1 - math.exp(-3 * age)), col, align=0.5, alpha=min(1.0, 3 * (1.4 - age)))
         if self.banner[1] > 0:
             text(h, self.banner[0], W / 2, 62, self.banner[2], align=0.5, scale=3, alpha=min(1.0, self.banner[1]))
-        if self.state == "pause":
-            h.rect(0, 0, W, 270, (0.03, 0.02, 0.06), 0.6)
-            text(h, "Paused", W / 2, 96, GOLD, align=0.5, scale=3)
-            text(h, "Esc: back   Q: quit   M: music   F11: fullscreen", W / 2, 134, align=0.5)
-        else:
-            h.draw("cursor", *self.app.input.mouse)
+        if not pad:
+            h.draw("cursor", *inp.mouse)
+        elif self.point and self.plan is None and p.dead <= 0 and (any(inp.stick("right")) or p.drawn < 1):
+            x, y = (lerp(a, b, self.alpha) for a, b in zip(self.point0, self.point))   # it moves as smoothly as the player
+            h.draw("cursor", x - cam, GROUND - y)
+
+    def draw_menu(self, h, menu, y, back):
+        """Submenus take the whole screen. back: what Esc does at the top."""
+        W, H = self.app.canvas.W, self.app.canvas.H
+        if menu.child is not None:
+            h.rect(0, 0, W, H, (0.03, 0.02, 0.06), 0.76)
+            y = (H - 16 - menus.deepest(menu).height) // 2
+        menu.draw(h, W / 2, y)
+        text(h, menus.footer(menu, self.app.input, back), W / 2, 256, DIM, align=0.5)
+
+    def draw_pause(self, h, cam):
+        W, menu = self.app.canvas.W, self.menus["pause"]
+        if menu.child is None:
+            self.draw_hud(h, cam)
+            h.rect(0, 0, W, 270, (0.03, 0.02, 0.06), 0.68)
+            text(h, "Paused", W / 2, 72, GOLD, align=0.5, scale=3)
+            kept = f"saved at the dawn of day {self.dawn}" if self.mine else "the run is saved at every dawn"
+            text(h, "this run could not be saved" if self.saves.failed() else kept, W / 2, 240,
+                 RED if self.saves.failed() else DIM, align=0.5)
+        self.draw_menu(h, menu, 84, "resume")
 
     def draw_title(self, h, cam):
-        W = self.app.canvas.W
-        text(h, "EMBERHOLD", W / 2, 48, GOLD, align=0.5, scale=5)
-        text(h, "keep the fire alive for ten nights", W / 2, 96, align=0.5)
-        if math.sin(self.t * 4) > -0.5:
-            text(h, "Enter or click to begin", W / 2, 122, align=0.5)
-        text(h, "A/D walk   space jump   mouse shoot   E gather and repair   1-4 build   R upgrade", W / 2, 254, DIM, align=0.5)
+        W, menu = self.app.canvas.W, self.menus["title"]
+        if menu.child is None:
+            text(h, "EMBERHOLD", W / 2, 40, GOLD, align=0.5, scale=5)
+            text(h, "keep the fire alive for ten nights", W / 2, 86, align=0.5)
+            if self.saved is not None and menu.items[menu.at].label == "New game":
+                text(h, "the saved run stays until your first dawn", W / 2, 240, DIM, align=0.5)
+            elif self.saves.unreadable:
+                text(h, "there is a saved run, but it can't be read", W / 2, 240, DIM, align=0.5)
+        self.draw_menu(h, menu, 82, "quit")
 
     def draw_end(self, h, cam):
-        s, W, won = self.sim, self.app.canvas.W, self.state == "won"
+        s, W, won, inp = self.sim, self.app.canvas.W, self.state == "won", self.app.input
         h.rect(0, 0, W, 270, (0.03, 0.02, 0.06), 0.55)
         text(h, "The fire still burns" if won else "The fire is out", W / 2, 80, GOLD if won else RED, align=0.5, scale=3)
         when = f"{s.night} nights held" if won else f"it went out on night {s.night}"
         text(h, f"{when}, {s.kills} enemies felled", W / 2, 118, align=0.5)
-        text(h, "Enter: hold on, without end" if won else "Enter: light it again", W / 2, 140, DIM, align=0.5)
+        text(h, f"{label(inp, 'ok')}: {'hold on, without end' if won else 'light it again'}     {label(inp, 'leave')}: title",
+             W / 2, 140, DIM, align=0.5)

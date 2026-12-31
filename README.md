@@ -6,21 +6,33 @@ flames on the GPU, music composed while you play.
 
     uv run emberhold            # or: uv run python -m emberhold
 
-| key | |
-| --- | --- |
-| A / D, arrows | walk |
-| Space, W | jump |
-| mouse, left button | aim and shoot; place the chosen building |
-| 1–4, wheel | choose wall, tower, spikes, brazier (right button or Esc: cancel) |
-| E (hold) | chop, mine, repair |
-| R | upgrade the building you stand at |
-| N | call the night early |
-| Esc, M, F11 | pause, music, fullscreen |
+| keyboard and mouse | gamepad | |
+| --- | --- | --- |
+| A / D, arrows | left stick, D-pad | walk |
+| Space, W | A | jump |
+| mouse, left button | right stick, RT | aim and shoot |
+| 1–4, wheel | LB / RB | choose wall, tower, spikes, brazier |
+| left button | A or RT | place it; with a pad it stands in front of you and the right stick moves it |
+| right button, Esc | B | put it away |
+| E (hold) | X (hold) | chop, mine, repair |
+| R | Y | upgrade the building you stand at |
+| N | Back | call the night early |
+| Esc, P | Start | pause |
+| M, F11 | | music, fullscreen |
+
+All but Esc, Start and F11 can be changed under Settings → Keys, for the device you are using; the hints on screen follow.
+With a pad the bow leans a little towards an enemy near the line you point along. Settings also has the volumes, screen
+shake, rumble and fullscreen.
+
+The run is saved at every dawn; the title then offers "Continue". Losing deletes the save. Starting a new game doesn't:
+the old run stays until the new one sees its first dawn. Saves and settings are in `%LOCALAPPDATA%\Emberhold`
+(Linux `~/.local/share/Emberhold`, macOS `~/Library/Application Support/Emberhold`).
 
 Enemies drop embers, which pay for upgrades. Towers near a brazier shoot faster. If you fall, the hearth pays 40 health
 for your return.
 
-Options: `--seed N`, `--no-music`, `--silent`, `--fullscreen`, `--seconds N` (then prints frame times).
+Options: `--seed N`, `--no-music`, `--silent`, `--fullscreen`, `--data DIR` (saves and settings go there), `--seconds N`
+(then prints frame times).
 
 ## Code
 
@@ -28,6 +40,9 @@ Options: `--seed N`, `--no-music`, `--silent`, `--fullscreen`, `--seconds N` (th
 | --- | --- |
 | `emberhold/sim.py` | the rules: no graphics, sound or clock. All balance numbers are here |
 | `emberhold/game.py` | input → commands, events → sound and particles, drawing, HUD |
+| `emberhold/menus.py` | keys of every action, and the title, pause, settings and keys menus |
+| `emberhold/aim.py` | aiming the bow and moving a building with a stick |
+| `emberhold/saves.py` | a run as JSON and back, written by a thread |
 | `emberhold/art.py`, `sounds.py` | sprites and sound effects, made by code |
 | `emberhold/backdrop.py`, `fire.py` | sky, mountains, ground; flames |
 | `emberhold/bot.py` | a simple player, for tests and balancing |

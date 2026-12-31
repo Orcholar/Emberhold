@@ -17,7 +17,7 @@ build-backend = "uv_build"
 module-root = ""
 
 [tool.uv.sources]
-kor = { git = "https://github.com/Desto2000/Kor", rev = "49204b78f859211be643d89540a13b44a5384c89" }
+kor = { git = "https://github.com/Desto2000/Kor", rev = "b0a17df7ad01d6ca8c2ecdc16f8751b5f3b5cf72" }
 
 [dependency-groups]
 dev = ["pytest>=8"]
