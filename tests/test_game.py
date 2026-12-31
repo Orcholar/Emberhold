@@ -130,3 +130,17 @@ def test_the_world_stands_still_once_the_game_is_lost(fresh, monkeypatch):
             g.draw(app.canvas, alpha)
             frames.append([x for x in seen if 85 < x < 115])  # the raider, the only thing there
         assert frames[0] and (frames[0] == frames[1]) == still, state
+
+
+def test_no_dashes_float_above_a_flame():
+    """Past 1.25 times its height k_flame's formula turns over and fills the row; near the tip only the middle burns."""
+    import numpy as np
+    from emberhold.fire import Flames
+    from kor.canvas import Canvas
+    cv = Canvas(64, 80, dev="cpu")
+    fire = Flames(cv.dev)
+    for h in np.arange(13, 48, 0.35):
+        cv.clear()
+        fire.draw(cv, 32, 70, 0.6 * h, h, 1.0)
+        above = cv.color.numpy()[:int(70 - 1.17 * h)].sum(2) > 0
+        assert above.sum(1).max() <= 3, h

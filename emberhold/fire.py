@@ -21,6 +21,7 @@ class Flames:
 
     def draw(self, cv, x, base, w, h, t, seed=0):
         """A flame w wide and h high standing on canvas position (x, base)."""
-        launch(self, k_flame, dim=(math.ceil(1.25 * h), math.ceil(1.5 * w)), device=self.dev,
+        # floor, not kor's ceil: in a row past 1.25 h the kernel's formula turns over and draws a white dash
+        launch(self, k_flame, dim=(math.floor(1.25 * h), math.ceil(1.5 * w)), device=self.dev,
                inputs=[cv.color, float(x), float(base), float(w), float(h), float(t), int(seed), cv.H, cv.W, self.fx,
                        self.fc, 5])
